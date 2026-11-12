@@ -1,6 +1,0 @@
-這個資料夾是選用的 VS Code 設定。
-不需要它也能執行：在 VS Code 打開 run.py，按右上角 ▶ 就好。
-
-想要按 F5 直接啟動、或用 Tasks 的話：
-把這個資料夾改名成 .vscode（前面有一個點），
-並用 VS Code 開啟「taiwan-house-map\taiwan-house-map」這一層資料夾。

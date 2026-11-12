@@ -1,6 +1,0 @@
-{
-  "_說明": "後端的房價資料。格式見 docs/API.md；之後改接資料庫時，修改 backend/repository.py 即可。",
-  "updated": null,
-  "counties": {},
-  "towns": {}
-}
