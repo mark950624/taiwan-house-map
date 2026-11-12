@@ -1,0 +1,4 @@
+{
+  // 打開專案時 VS Code 會提示安裝這些擴充功能
+  "recommendations": ["ms-python.python", "ms-python.debugpy"]
+}
