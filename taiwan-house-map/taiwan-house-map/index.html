@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>台灣房價地圖</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- 左側：地圖 -->
+    <main class="stage" id="stage">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark"></span>
+          <div>
+            <h1>台灣房價地圖</h1>
+            <p class="sub">Taiwan Housing Price Atlas</p>
+          </div>
+        </div>
+        <nav class="crumbs" id="crumbs" aria-label="目前位置"></nav>
+      </header>
+
+      <svg id="map" role="img" aria-label="台灣縣市地圖"></svg>
+
+      <button class="back-btn" id="backBtn" type="button" aria-label="回到全台">
+        <svg viewBox="0 0 24 24" width="18" height="18"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span id="backLabel">全台</span>
+      </button>
+
+      <div class="zoom-ctrl" id="zoomCtrl">
+        <button type="button" id="zoomIn" aria-label="放大">+</button>
+        <button type="button" id="zoomOut" aria-label="縮小">−</button>
+        <button type="button" id="zoomReset" aria-label="重設視角"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg></button>
+      </div>
+      <div class="hint" id="hint">滑鼠移到縣市上查看，點擊進入該縣市，再點行政區可放大看交通；滾輪縮放、拖曳移動</div>
+      <aside class="detail" id="detail" aria-label="行政區資訊">
+        <section class="acc expanded">
+          <button class="acc-head" type="button" aria-expanded="true">
+            <span class="acc-icon"><svg viewBox="0 0 24 24"><path d="M4 20V10l8-6 8 6v10h-5v-6H9v6z"/></svg></span>
+            <span class="acc-title">當前價格</span><span class="acc-sum" id="accPriceSummary"></span>
+            <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="acc-body"><div class="acc-inner" id="accPrice"></div></div>
+        </section>
+        <section class="acc">
+          <button class="acc-head" type="button" aria-expanded="false">
+            <span class="acc-icon"><svg viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/></svg></span>
+            <span class="acc-title">適用政策</span><span class="acc-sum" id="accPolicySummary"></span>
+            <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="acc-body"><div class="acc-inner" id="accPolicy"></div></div>
+        </section>
+        <section class="acc">
+          <button class="acc-head" type="button" aria-expanded="false">
+            <span class="acc-icon"><svg viewBox="0 0 24 24"><path d="M4 21h16M6 21V9h5v12M13 21V4h5v17M8 12h1M8 15h1M15 7h1M15 10h1M15 13h1"/></svg></span>
+            <span class="acc-title">相關建案</span><span class="acc-sum" id="accProjectSummary"></span>
+            <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="acc-body"><div class="acc-inner" id="accProject"></div></div>
+        </section>
+        <section class="acc">
+          <button class="acc-head" type="button" aria-expanded="false">
+            <span class="acc-icon"><svg viewBox="0 0 24 24"><path d="M3 17l5-5 4 3 8-8M15 7h5v5"/></svg></span>
+            <span class="acc-title">走勢預測</span><span class="acc-sum" id="accForecastSummary"></span>
+            <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="acc-body"><div class="acc-inner" id="accForecast"></div></div>
+        </section>
+      </aside>
+
+      <div class="legend" id="legend" hidden></div>
+      <div class="transit-legend" id="transitLegend" hidden>
+        <span><i class="lg-hsr"></i>高鐵</span>
+        <span><i class="lg-tra"></i>台鐵</span>
+        <span><i class="lg-metro"></i>捷運 / 輕軌</span>
+        <span><i class="lg-road"></i>國道</span>
+      </div>
+    </main>
+
+  </div>
+
+  <div class="tooltip" id="tooltip" role="status"></div>
+
+  <script src="lib/d3.min.js"></script>
+  <script src="lib/topojson-client.min.js"></script>
+  <script src="data/taiwan-towns.js"></script>
+  <script src="data/transit.js"></script>
+  <script src="data/price-data.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/map.js"></script>
+</body>
+</html>
