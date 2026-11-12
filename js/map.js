@@ -44,7 +44,8 @@
   const priceInterp = d3.interpolateRgbBasis(["#24425c", "#3f7f8f", "#e9c46a", "#f08a4b", "#d9423a"]);
   const makeScale = values => {
     const ext = d3.extent(values);
-    return d3.scaleSequential(priceInterp).domain(ext[0] === ext[1] ? [ext[0] - 1, ext[1] + 1] : ext);
+    // 所有值都一樣（例如目前全部是 0）時，放在色階最低端
+    return d3.scaleSequential(priceInterp).domain(ext[0] === ext[1] ? [ext[0], ext[0] + 1] : ext);
   };
   let countyPriceScale = null, townPriceScale = null;
   function setPriceData(data) {
@@ -965,6 +966,7 @@
     if (el) { el.classList.add("hover"); el.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
   }
 
+  const fmtTick = v => (Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(1));
   function renderLegend() {
     const lg = $("legend");
     const scale = state.mode === "county" ? (hasTownPrice ? townPriceScale : null) : (hasCountyPrice ? countyPriceScale : null);
@@ -973,7 +975,7 @@
     const stops = d3.range(0, 1.01, 0.1).map(t => scale(a + (b - a) * t)).join(",");
     lg.hidden = false;
     lg.innerHTML = `每坪均價（萬元）<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
-      <div class="ticks"><span>${a.toFixed(0)}</span><span>${((a + b) / 2).toFixed(0)}</span><span>${b.toFixed(0)}</span></div>`;
+      <div class="ticks"><span>${fmtTick(a)}</span><span>${fmtTick((a + b) / 2)}</span><span>${fmtTick(b)}</span></div>`;
   }
 
   // ---------------- 尺寸改變 ----------------
