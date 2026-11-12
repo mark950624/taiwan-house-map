@@ -9,9 +9,9 @@ API 文件：http://127.0.0.1:8000/docs
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import repository as repo
@@ -29,6 +29,20 @@ app.add_middleware(
     allow_methods=["GET"],
     allow_headers=["*"],
 )
+
+
+# ---------------- 不讓搜尋引擎收錄 ----------------
+# 每個回應都加上 X-Robots-Tag，網頁也有 <meta name="robots">，另外提供 /robots.txt 禁止爬取
+@app.middleware("http")
+async def no_index(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return resp
+
+
+@app.get("/robots.txt", include_in_schema=False)
+def robots():
+    return PlainTextResponse("User-agent: *\nDisallow: /\n")
 
 
 # ---------------- API ----------------
@@ -58,6 +72,6 @@ for folder in ("css", "js", "data", "lib"):
     app.mount(f"/{folder}", StaticFiles(directory=ROOT / folder), name=folder)
 
 
-@app.get("/", include_in_schema=False)
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 def index():
     return FileResponse(ROOT / "index.html")

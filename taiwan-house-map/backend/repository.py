@@ -26,6 +26,7 @@ def get_overview() -> dict:
         "towns": {
             code: {"price": t.get("price"), "change": t.get("change")}
             for code, t in data.get("towns", {}).items()
+            if not t.get("demo")  # 示範資料不拿來幫地圖上色
         },
         "updated": data.get("updated"),
     }

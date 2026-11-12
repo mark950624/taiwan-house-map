@@ -433,3 +433,6 @@ body { overflow: hidden; }
 .acc-error { border-color: #5a2f2f; color: #e7a3a3; }
 .is-town .legend { right: auto; left: 470px; bottom: 24px; }
 @media (max-width: 860px) { .is-town .legend { display: none; } }
+
+/* 有 hidden 屬性時一定要隱藏（避免被上面的 display 蓋掉） */
+[hidden] { display: none !important; }
