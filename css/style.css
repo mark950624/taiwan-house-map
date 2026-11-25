@@ -499,7 +499,8 @@ body { overflow: hidden; }
 .prj.hot .prj-dot { stroke-width: 2.6; }
 .prj.here .prj-halo { fill: rgba(244, 184, 96, .22); }
 .prj.whole .prj-dot { stroke-dasharray: 1.5 2.5; }
-.prj-line { fill: none; stroke-width: 2.4; stroke-dasharray: 6 4; stroke-linecap: round; opacity: .75; vector-effect: non-scaling-stroke; pointer-events: none; }
+.prj-line { fill: none; stroke-width: 4; stroke-dasharray: 9 5; stroke-linecap: butt; stroke-linejoin: round; opacity: .95; vector-effect: non-scaling-stroke; pointer-events: none; filter: drop-shadow(0 0 1.5px rgba(0,0,0,.7)); }
+.prj-country .prj-line { stroke-width: 2.4; stroke-dasharray: 5 3; }
 .prj-country .prj .prj-glyph, .prj-country .prj .prj-halo { display: none; }
 .prj-country .prj .prj-dot { r: 4.5px; stroke-dasharray: none; stroke-width: 1.4; fill: var(--c); stroke: #0e151d; }
 .prj-toggle {

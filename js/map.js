@@ -327,6 +327,8 @@
     "都更": { c: "#ff9f5a", g: "更" },
   };
   const LINE_TYPES = new Set(["捷運", "高鐵", "鐵路", "道路"]);
+  const LINE_COLORS = [[/黃線|環狀線/, "#f5c518"], [/藍線/, "#3d8fe0"], [/綠線/, "#43b86a"], [/紅線|小港林園/, "#e5484d"],
+    [/橘線|岡山路竹/, "#f39c12"], [/萬大/, "#a3d34f"], [/汐東|汐止東湖/, "#9b7fe0"], [/基隆捷運/, "#2bb7c4"]];
   const DONE_RE = /通車|完工|啟用|營運|成圓|進駐|量產|入住|開放申請/;
   let PROJECTS = [];
   let showProjects = true;
@@ -334,7 +336,9 @@
 
   function setProjects(list) {
     PROJECTS = (list || []).filter(p => !p.done).map(p => {   // 已蓋完（通車／完工）的不畫在地圖上
-      const st = PRJ_TYPE[p.type] || { c: "#9aa8b6", g: (p.type || "建").slice(0, 1) };
+      let st = PRJ_TYPE[p.type] || { c: "#9aa8b6", g: (p.type || "建").slice(0, 1) };
+      const lc = LINE_COLORS.find(([re]) => re.test(p.name));   // 捷運用路線本身的顏色（黃線就畫黃色）
+      if (lc && LINE_TYPES.has(p.type)) st = { ...st, c: lc[1] };
       const tf = p.towns.map(c => townByCode.get(c)).filter(Boolean);
       const cf = p.counties.map(c => countyByCode.get(c)).filter(Boolean);
       const countyCodes = new Set([...tf.map(t => t.properties.COUNTYCODE), ...cf.map(c => c.properties.COUNTYCODE)]);

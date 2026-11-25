@@ -296,7 +296,7 @@ def _coords() -> dict:
     if _coords_cache["mtime"] != mt:
         data = {}
         with COORDS_FILE.open(encoding="utf-8-sig", newline="") as f:
-            for r in csv.DictReader(f):
+            for r in csv.DictReader(line for line in f if not line.startswith("#")):
                 parts = []
                 for seg in (r.get("座標") or "").split("|"):
                     pts = []
