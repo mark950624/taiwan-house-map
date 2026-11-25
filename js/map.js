@@ -351,10 +351,6 @@
 
   // 有實際座標（project_coords.csv）的建設：圓章放在真正的位置，路線畫出實際走向
   // 沒有座標的：全台畫在第一個經過的區；縣市／區畫面在每個經過的區畫一個圓章（放在地名下方）
-  const inTown = (t, xy) => {
-    const g = t.geometry, polys = g.type === "Polygon" ? [g.coordinates] : g.coordinates;
-    return polys.some(([outer, ...holes]) => d3.polygonContains(outer, xy) && !holes.some(h => d3.polygonContains(h, xy)));
-  };
   function drawProjects() {
     const code = state.county && state.county.properties.COUNTYCODE;
     const curTown = state.mode === "town" && state.town;
@@ -376,12 +372,6 @@
         }
         const town = p.tf.find(t => t.properties.COUNTYCODE === code) || p.tf[0] || null;
         marks.push({ key: p.id, p, pt, town, exact: true, here: curTown && p.tf.includes(curTown) });
-        // 區畫面：建設會影響這一區、但本體在別區（例如台積電廠在隔壁區）→ 在這一區也放一個圓章，用細虛線指向本體
-        if (curTown && p.tf.includes(curTown) && !p.coords.flat().some(xy => inTown(curTown, xy))) {
-          const hp = tPt(curTown);
-          marks.push({ key: p.id + "|ref", p, pt: hp, town: curTown, here: true, ref: true });
-          lines.push({ key: p.id + "#ref", p, pts: [hp, pt], ref: true });
-        }
         return;
       }
       if (!code) {
@@ -407,7 +397,7 @@
     }));
 
     gProjects.selectAll("path.prj-line").data(lines, d => d.key).join("path")
-      .attr("class", d => d.ref ? "prj-line prj-ref" : "prj-line").attr("stroke", d => d.p.st.c)
+      .attr("class", "prj-line").attr("stroke", d => d.p.st.c)
       .attr("d", d => d3.line()(d.pts));
 
     const g = gProjects.selectAll("g.prj").data(marks, d => d.key).join(enter => {
