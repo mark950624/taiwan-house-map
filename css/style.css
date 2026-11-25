@@ -508,6 +508,7 @@ body { overflow: hidden; }
 .prj-line { fill: none; stroke-width: 4; stroke-dasharray: 9 5; stroke-linecap: butt; stroke-linejoin: round; opacity: .95; vector-effect: non-scaling-stroke; pointer-events: none; filter: drop-shadow(0 0 1.5px rgba(0,0,0,.7)); }
 .prj-country .prj-line { stroke-width: 2.4; stroke-dasharray: 5 3; }
 .prj-country .prj .prj-glyph, .prj-country .prj .prj-halo { display: none; }
+.prj-country .prj-toggle { display: none; }
 .prj-country .prj .prj-dot { r: 4.5px; stroke-dasharray: none; stroke-width: 1.4; fill: var(--c); stroke: #0e151d; }
 .prj-toggle {
   all: unset; position: absolute; z-index: 4; left: 28px; bottom: 84px;

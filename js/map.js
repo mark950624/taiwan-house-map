@@ -356,7 +356,7 @@
     const curTown = state.mode === "town" && state.town;
     const tPt = t => projection(labelPoint(t, "t" + t.properties.TOWNCODE));
     const cPt = c => projection(labelPoint(c, "c" + c.properties.COUNTYCODE));
-    const vis = !showProjects ? [] : PROJECTS.filter(p => !code || p.countyCodes.has(code));
+    const vis = !showProjects || !code ? [] : PROJECTS.filter(p => p.countyCodes.has(code));   // 全台畫面不畫，點進縣市才顯示
     const marks = [], lines = [];
     const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
     vis.forEach(p => {
