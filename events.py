@@ -124,7 +124,7 @@ TITLE_KEYWORDS = ["動工", "開工", "動土", "通車", "完工", "核定", "�
 
 POLICY_DIR = ["抑制", "支撐", "中性"]
 PROJECT_DIR = ["利多", "利空"]
-PROJECT_TYPES = ["捷運", "高鐵", "鐵路", "道路", "產業", "重劃區", "社宅", "都更"]   # 只收會影響房價的類型
+PROJECT_TYPES = ["捷運", "高鐵", "鐵路", "道路", "產業", "重劃區", "都更"]   # 只收會影響房價的類型（社宅不收）
 TYPE_ALIASES = {"產業園區": "產業", "科學園區": "產業", "設廠": "產業", "社會住宅": "社宅", "都市更新": "都更",
                 "危老": "都更", "輕軌": "捷運", "橋梁": "道路", "交流道": "道路", "公路": "道路", "鐵路高架化": "鐵路"}
 # 里程碑必須是具體動作；同一類的節點在同一項建設裡 30 天內只留一筆
@@ -550,7 +550,9 @@ def _ptype(t: str, name: str = "") -> str:
 
 def _project_problem(name: str, label: str, ptype: str) -> Optional[str]:
     """回傳不收的原因；沒問題回傳 None"""
-    if any(w in name for w in PUBLIC_WORDS) and not _infer_type(name) in ("社宅", "都更"):
+    if ptype == "社宅" or _infer_type(name) == "社宅" or _infer_type(label) == "社宅":
+        return "社宅不收"                                 # 社宅興建／招租不算推升房價的建設
+    if any(w in name for w in PUBLIC_WORDS) and not _infer_type(name) == "都更":
         return "一般公共設施"
     if not _ms_class(label) or any(w in label for w in VAGUE_WORDS):
         return "里程碑不明確"

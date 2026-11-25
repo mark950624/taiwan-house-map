@@ -43,7 +43,7 @@ class Project(BaseModel):
     """建設（events.csv 類型＝建設，同編號的多列合成一案）"""
     name: str
     desc: Optional[str] = None
-    type: Optional[str] = Field(None, description="捷運 / 高鐵 / 鐵路 / 道路 / 產業 / 重劃區 / 社宅 / 都更")
+    type: Optional[str] = Field(None, description="捷運 / 高鐵 / 鐵路 / 道路 / 產業 / 重劃區 / 都更")
     direction: Optional[str] = None
     scope: Optional[str] = Field(None, description="本區 / 全市")
     source: Optional[str] = None
@@ -92,3 +92,6 @@ class ProjectMarker(Project):
     id: str
     towns: List[str] = Field(default_factory=list, description="經過的 TOWNCODE，依順序")
     counties: List[str] = Field(default_factory=list, description="只標到縣市層級的 COUNTYCODE")
+    coords: List[List[Tuple[float, float]]] = Field(default_factory=list,
+        description="實際位置（已換成地圖座標）；點狀建設一個點，路線一段或多段折線。空的就退回用行政區位置")
+    done: bool = Field(False, description="已全部完工／通車（地圖上不顯示）")

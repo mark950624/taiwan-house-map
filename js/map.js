@@ -324,7 +324,7 @@
   const PRJ_TYPE = {
     "捷運": { c: "#5aa9e6", g: "捷" }, "高鐵": { c: "#f47a20", g: "高" }, "鐵路": { c: "#c9d3dc", g: "鐵" },
     "道路": { c: "#47b475", g: "路" }, "產業": { c: "#b48cf2", g: "產" }, "重劃區": { c: "#e9c46a", g: "劃" },
-    "社宅": { c: "#f08ab4", g: "宅" }, "都更": { c: "#ff9f5a", g: "更" },
+    "都更": { c: "#ff9f5a", g: "更" },
   };
   const LINE_TYPES = new Set(["捷運", "高鐵", "鐵路", "道路"]);
   const DONE_RE = /通車|完工|啟用|營運|成圓|進駐|量產|入住|開放申請/;
@@ -333,19 +333,19 @@
   const townByCode = new Map(towns.map(t => [t.properties.TOWNCODE, t]));
 
   function setProjects(list) {
-    PROJECTS = (list || []).map(p => {
+    PROJECTS = (list || []).filter(p => !p.done).map(p => {   // 已蓋完（通車／完工）的不畫在地圖上
       const st = PRJ_TYPE[p.type] || { c: "#9aa8b6", g: (p.type || "建").slice(0, 1) };
       const tf = p.towns.map(c => townByCode.get(c)).filter(Boolean);
       const cf = p.counties.map(c => countyByCode.get(c)).filter(Boolean);
       const countyCodes = new Set([...tf.map(t => t.properties.COUNTYCODE), ...cf.map(c => c.properties.COUNTYCODE)]);
-      const done = (p.milestones || []).some(m => m.status !== "預計" && DONE_RE.test(m.label));
-      return { ...p, st, tf, cf, countyCodes, done };
+      const coords = (p.coords || []).filter(seg => seg.length);
+      return { ...p, st, tf, cf, countyCodes, coords, done: false };
     }).filter(p => p.tf.length || p.cf.length);
     drawProjects();
   }
 
-  // 全台：每個建設一個小點（畫在第一個經過的區）
-  // 縣市／區：這個縣市裡「每個經過的區」都畫一個圓章；只知道縣市的建設，在區畫面時畫在目前這一區旁邊
+  // 有實際座標（project_coords.csv）的建設：圓章放在真正的位置，路線畫出實際走向
+  // 沒有座標的：全台畫在第一個經過的區；縣市／區畫面在每個經過的區畫一個圓章（放在地名下方）
   function drawProjects() {
     const code = state.county && state.county.properties.COUNTYCODE;
     const curTown = state.mode === "town" && state.town;
@@ -353,7 +353,22 @@
     const cPt = c => projection(labelPoint(c, "c" + c.properties.COUNTYCODE));
     const vis = !showProjects ? [] : PROJECTS.filter(p => !code || p.countyCodes.has(code));
     const marks = [], lines = [];
+    const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
     vis.forEach(p => {
+      if (p.coords.length) {
+        const segs = p.coords.map(seg => seg.map(xy => projection(xy)));
+        const all = segs.flat();
+        if (all.length > 1) segs.filter(sg => sg.length > 1).forEach((sg, i) => lines.push({ key: p.id + "#" + i, p, pts: sg }));
+        // 圓章：單點就在那個點；路線在全台畫面放中間，縣市／區畫面放離目前區（或縣市中心）最近的那一站
+        let pt = all[Math.floor((all.length - 1) / 2)];
+        if (code && all.length > 1) {
+          const ref = curTown ? tPt(curTown) : cPt(countyByCode.get(code));
+          pt = all.reduce((b, q) => dist2(q, ref) < dist2(b, ref) ? q : b, all[0]);
+        }
+        const town = p.tf.find(t => t.properties.COUNTYCODE === code) || p.tf[0] || null;
+        marks.push({ key: p.id, p, pt, town, exact: true, here: curTown && p.tf.includes(curTown) });
+        return;
+      }
       if (!code) {
         const pt = p.tf.length ? tPt(p.tf[0]) : cPt(p.cf[0]);
         marks.push({ key: p.id, p, pt, town: p.tf[0] || null });
@@ -363,22 +378,22 @@
       if (tf.length) {
         tf.forEach(t => marks.push({ key: p.id + "|" + t.properties.TOWNCODE, p, pt: tPt(t), town: t,
           here: curTown && t === curTown }));
-        if (LINE_TYPES.has(p.type) && tf.length > 1) lines.push({ key: p.id, p, pts: tf.map(tPt) });
       } else {
         // 整個縣市的建設：區畫面放在目前這一區旁邊，縣市畫面放在縣市中心
         marks.push({ key: p.id + "|all", p, pt: curTown ? tPt(curTown) : cPt(countyByCode.get(code)), town: null, whole: true });
       }
     });
     // 同一點上的多個圓章排成一圈（偏移量是螢幕像素），放在地名下方
+    // 有實際座標的直接蓋在那個點上；沒有座標的放在地名下方
     const base = code ? 22 : 11;
-    d3.group(marks, m => m.pt.map(v => Math.round(v * 2)).join(",")).forEach(arr => arr.forEach((m, i) => {
+    d3.group(marks, m => (m.exact ? "x" : "") + m.pt.map(v => Math.round(v * 2)).join(",")).forEach(arr => arr.forEach((m, i) => {
       const n = arr.length, r = n === 1 ? 0 : code ? 11 + n * 1.6 : 4 + n, a = -Math.PI / 2 + i * 2 * Math.PI / n;
-      m.off = [Math.cos(a) * r, Math.sin(a) * r + base + (n > 1 ? r : 0)];
+      m.off = m.exact ? [Math.cos(a) * r, Math.sin(a) * r] : [Math.cos(a) * r, Math.sin(a) * r + base + (n > 1 ? r : 0)];
     }));
 
     gProjects.selectAll("path.prj-line").data(lines, d => d.key).join("path")
       .attr("class", "prj-line").attr("stroke", d => d.p.st.c)
-      .attr("d", d => d3.line().curve(d3.curveCatmullRom.alpha(0.5))(d.pts));
+      .attr("d", d => d3.line()(d.pts));
 
     const g = gProjects.selectAll("g.prj").data(marks, d => d.key).join(enter => {
       const e = enter.append("g").attr("class", "prj");
@@ -863,7 +878,7 @@
         <span>${p.before_window ? `${fmtDate(p.first.slice(0, 7))} 前已開賣` : `${fmtDate(p.first.slice(0, 7))} 開賣`}・已成交 ${p.units} 戶${p.last ? `・最近一筆 ${fmtDate(p.last.slice(0, 7))}` : ""}</span>`, 5)
       : `<p class="acc-empty">實價登錄裡這一區近五年沒有預售屋建案。</p>`;
     $("accProject").innerHTML = prj.length || pre.length ? `
-      <h4 class="acc-sub">公共建設<small>捷運、園區、社宅、重劃區…</small></h4>${prjHtml}
+      <h4 class="acc-sub">公共建設<small>捷運、園區、重劃區…</small></h4>${prjHtml}
       <h4 class="acc-sub">新建案<small>實價登錄預售屋・依開賣時間新到舊</small></h4>${preHtml}`
       : loading ? LOADING : failed ? FAILED
       : emptyState("這裡會列出此區的重大建設與新建案，例如捷運新線、重劃區、社會住宅、科學園區，以及預售屋建案。");

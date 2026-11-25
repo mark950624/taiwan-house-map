@@ -6,6 +6,7 @@ API 只透過這裡的函式拿資料。目前讀 backend/data.json（現在是�
 """
 import csv
 import json
+import math
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -273,6 +274,54 @@ def _town_presale(town_code: str) -> list:
     return lst or []
 
 
+COORDS_FILE = Path(__file__).with_name("project_coords.csv")
+# 經緯度 → 地圖座標（taiwan-towns.js 的 mercatorTw，用台鐵車站位置擬合，誤差約數百公尺；離島插圖不適用）
+_LL2XY = ((159.37175, 3.24534, -19006.0302), (0.24100, -9153.27681, 4152.78380))
+END_RE = re.compile(r"通車|完工|竣工|落成|啟用|營運|成圓|量產|放量|開幕")
+_coords_cache = {"mtime": None, "data": {}}
+
+
+def _ll2xy(lat: float, lng: float) -> tuple:
+    m = math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
+    (a, b, c), (d, e, f) = _LL2XY
+    return (round(a * lng + b * m + c, 3), round(d * lng + e * m + f, 3))
+
+
+def _coords() -> dict:
+    """project_coords.csv：編號 → 折線段（地圖座標）。格式「緯度,經度;緯度,經度|下一段」"""
+    try:
+        mt = COORDS_FILE.stat().st_mtime
+    except OSError:
+        return {}
+    if _coords_cache["mtime"] != mt:
+        data = {}
+        with COORDS_FILE.open(encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                parts = []
+                for seg in (r.get("座標") or "").split("|"):
+                    pts = []
+                    for pt in seg.split(";"):
+                        try:
+                            lat, lng = (float(v) for v in pt.split(","))
+                            pts.append(_ll2xy(lat, lng))
+                        except ValueError:
+                            pass
+                    if pts:
+                        parts.append(pts)
+                if parts:
+                    data[(r.get("編號") or "").strip()] = parts
+                    data["名稱:" + (r.get("名稱") or "").strip()] = parts
+        _coords_cache.update(mtime=mt, data=data)
+    return _coords_cache["data"]
+
+
+def _is_done(milestones: list) -> bool:
+    """沒有預計中的節點，而且最後一個節點是通車／完工之類 → 已蓋完"""
+    if not milestones or any(m.get("status") == "預計" for m in milestones):
+        return False
+    return bool(END_RE.search(milestones[-1].get("label") or ""))
+
+
 def get_projects() -> list:
     """所有建設（地圖標記用）：每案一筆，含經過的行政區代碼與里程碑"""
     projects = {}
@@ -293,8 +342,11 @@ def get_projects() -> list:
         if r.get("節點") or r.get("日期"):
             p["milestones"].append({"label": r.get("節點") or "", "date": r.get("日期") or None,
                                     "status": r.get("狀態") or None, "origin": r.get("來源方式") or None})
+    coords = _coords()
     for p in projects.values():
         p["milestones"].sort(key=lambda m: _date_key(m["date"]))
+        p["coords"] = coords.get(p["id"]) or coords.get("名稱:" + p["name"]) or []
+        p["done"] = _is_done(p["milestones"])
     return list(projects.values())
 
 
