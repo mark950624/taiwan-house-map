@@ -15,7 +15,9 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import repository as repo
-from .schemas import Overview, TownDetail
+from typing import List
+
+from .schemas import Overview, ProjectMarker, TownDetail
 
 ROOT = Path(__file__).resolve().parent.parent  # 前端檔案所在的資料夾
 
@@ -64,6 +66,12 @@ def town_detail(town_code: str):
     if data is None:
         raise HTTPException(status_code=404, detail="查無此區資料")
     return data
+
+
+@app.get("/api/projects", response_model=List[ProjectMarker])
+def projects():
+    """所有建設（地圖上的建設標記用）"""
+    return repo.get_projects()
 
 
 # ---------------- 前端網頁 ----------------

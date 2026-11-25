@@ -37,6 +37,9 @@
         <button type="button" id="zoomOut" aria-label="縮小">−</button>
         <button type="button" id="zoomReset" aria-label="重設視角"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg></button>
       </div>
+      <button type="button" class="prj-toggle on" id="prjToggle" aria-pressed="true" title="顯示／隱藏地圖上的建設">
+        <svg viewBox="0 0 24 24"><path d="M4 21h16M6 21V9h5v12M13 21V4h5v17"/></svg><span>建設</span>
+      </button>
       <div class="hint" id="hint">滑鼠移到縣市上查看，點擊進入該縣市，再點行政區可放大看交通；滾輪縮放、拖曳移動</div>
       <aside class="detail" id="detail" aria-label="行政區資訊">
         <section class="acc expanded">
@@ -72,6 +75,15 @@
           <div class="acc-body"><div class="acc-inner" id="accForecast"></div></div>
         </section>
       </aside>
+
+      <section class="trend-modal" id="trendModal" hidden aria-label="放大的房價走勢圖">
+        <header>
+          <b id="trendModalTitle"></b>
+          <span class="trend-modal-hint">滑鼠移到線上看每季價格，移到下方節點看政策／建設</span>
+          <button type="button" id="trendModalClose" aria-label="關閉">✕</button>
+        </header>
+        <div class="trend big" id="trendBig"></div>
+      </section>
 
       <div class="legend" id="legend" hidden></div>
       <div class="transit-legend" id="transitLegend" hidden>

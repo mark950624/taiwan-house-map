@@ -1,5 +1,5 @@
 """API 回傳格式（Pydantic 模型）。前端 js/api.js 依這些欄位讀資料，詳見 docs/API.md。"""
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -18,13 +18,36 @@ class Overview(BaseModel):
 
 
 class Policy(BaseModel):
+    """政策或事件（events.csv 類型＝政策／事件）"""
     title: str
     desc: Optional[str] = None
+    kind: Optional[str] = Field(None, description="政策 / 事件")
+    date: Optional[str] = Field(None, description="YYYY-MM-DD、YYYY-MM 或 YYYY")
+    date_type: Optional[str] = None
+    direction: Optional[str] = Field(None, description="抑制 / 支撐 / 利多 / 利空 / 中性")
+    category: Optional[str] = None
+    issuer: Optional[str] = None
+    scope: Optional[str] = Field(None, description="全國 / 全市 / 本區")
+    origin: Optional[str] = Field(None, description="人工 / 官方 / 新聞")
+    source: Optional[str] = None
+
+
+class Milestone(BaseModel):
+    label: str = ""
+    date: Optional[str] = None
+    status: Optional[str] = Field(None, description="已完成 / 預計")
+    origin: Optional[str] = None
 
 
 class Project(BaseModel):
+    """建設（events.csv 類型＝建設，同編號的多列合成一案）"""
     name: str
     desc: Optional[str] = None
+    type: Optional[str] = Field(None, description="捷運 / 高鐵 / 鐵路 / 道路 / 產業 / 重劃區 / 社宅 / 都更")
+    direction: Optional[str] = None
+    scope: Optional[str] = Field(None, description="本區 / 全市")
+    source: Optional[str] = None
+    milestones: List[Milestone] = Field(default_factory=list)
 
 
 class Forecast(BaseModel):
@@ -34,10 +57,38 @@ class Forecast(BaseModel):
     predict: List[float] = Field(default_factory=list, description="預測值，接在 history 後面，畫成虛線")
 
 
+class PresaleProject(BaseModel):
+    """實價登錄預售屋整理出的新建案"""
+    name: str
+    road: Optional[str] = None
+    first: Optional[str] = Field(None, description="第一筆簽約日（約等於開賣）")
+    last: Optional[str] = None
+    units: int = 0
+    price: Optional[float] = Field(None, description="每坪單價中位數（萬元，扣車位）")
+    type: Optional[str] = None
+    floors: Optional[int] = None
+    before_window: bool = Field(False, description="資料期間開始前就在賣（實際開賣可能更早）")
+
+
+# 每季價格：["2024Q1", 每坪中位數（萬元）, 成交筆數]
+QuarterPoint = Tuple[str, float, int]
+
+
 class TownDetail(PriceSummary):
     """GET /api/towns/{town_code}：右側四個框用"""
     code: str
     updated: Optional[str] = None
+    county_name: Optional[str] = None
+    history: List[QuarterPoint] = Field(default_factory=list, description="這一區每季的每坪中位數")
+    county_history: List[QuarterPoint] = Field(default_factory=list, description="所屬縣市每季的每坪中位數")
+    presale: List[PresaleProject] = Field(default_factory=list, description="這一區的預售屋新建案，新的在前")
     policies: List[Policy] = Field(default_factory=list)
     projects: List[Project] = Field(default_factory=list)
     forecast: Optional[Forecast] = None
+
+
+class ProjectMarker(Project):
+    """GET /api/projects：地圖上的建設標記"""
+    id: str
+    towns: List[str] = Field(default_factory=list, description="經過的 TOWNCODE，依順序")
+    counties: List[str] = Field(default_factory=list, description="只標到縣市層級的 COUNTYCODE")

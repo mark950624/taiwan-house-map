@@ -88,6 +88,7 @@
   const gTownLabel = viewport.append("g");
   const gStations = viewport.append("g").attr("class", "stations");
   const gStationLabel = viewport.append("g").attr("class", "station-labels");
+  const gProjects = viewport.append("g").attr("class", "projects");
 
   // ---------------- 投影 / 尺寸 ----------------
   const projection = d3.geoIdentity();
@@ -197,6 +198,7 @@
     gStationLabel.selectAll("text.st-label")
       .attr("font-size", 11.5 / k).style("stroke-width", 3 / k)
       .attr("x", d => projection(d.xy)[0] + 8 / k).attr("y", d => projection(d.xy)[1]);
+    scaleProjects(k);
   }
 
   // ---------------- 交通圖層：國道、台鐵、高鐵、捷運 ----------------
@@ -316,6 +318,125 @@
     return viewport.transition("fly").duration(dur).ease(d3.easeCubicInOut)
       .tween("view", () => t => applyView(interp(t)))
       .end().catch(() => {});
+  }
+
+  // ---------------- 建設標記：每案一個圓章，線型建設把經過的區串起來 ----------------
+  const PRJ_TYPE = {
+    "捷運": { c: "#5aa9e6", g: "捷" }, "高鐵": { c: "#f47a20", g: "高" }, "鐵路": { c: "#c9d3dc", g: "鐵" },
+    "道路": { c: "#47b475", g: "路" }, "產業": { c: "#b48cf2", g: "產" }, "重劃區": { c: "#e9c46a", g: "劃" },
+    "社宅": { c: "#f08ab4", g: "宅" }, "都更": { c: "#ff9f5a", g: "更" },
+  };
+  const LINE_TYPES = new Set(["捷運", "高鐵", "鐵路", "道路"]);
+  const DONE_RE = /通車|完工|啟用|營運|成圓|進駐|量產|入住|開放申請/;
+  let PROJECTS = [];
+  let showProjects = true;
+  const townByCode = new Map(towns.map(t => [t.properties.TOWNCODE, t]));
+
+  function setProjects(list) {
+    PROJECTS = (list || []).map(p => {
+      const st = PRJ_TYPE[p.type] || { c: "#9aa8b6", g: (p.type || "建").slice(0, 1) };
+      const tf = p.towns.map(c => townByCode.get(c)).filter(Boolean);
+      const cf = p.counties.map(c => countyByCode.get(c)).filter(Boolean);
+      const countyCodes = new Set([...tf.map(t => t.properties.COUNTYCODE), ...cf.map(c => c.properties.COUNTYCODE)]);
+      const done = (p.milestones || []).some(m => m.status !== "預計" && DONE_RE.test(m.label));
+      return { ...p, st, tf, cf, countyCodes, done };
+    }).filter(p => p.tf.length || p.cf.length);
+    drawProjects();
+  }
+
+  // 全台：每個建設一個小點（畫在第一個經過的區）
+  // 縣市／區：這個縣市裡「每個經過的區」都畫一個圓章；只知道縣市的建設，在區畫面時畫在目前這一區旁邊
+  function drawProjects() {
+    const code = state.county && state.county.properties.COUNTYCODE;
+    const curTown = state.mode === "town" && state.town;
+    const tPt = t => projection(labelPoint(t, "t" + t.properties.TOWNCODE));
+    const cPt = c => projection(labelPoint(c, "c" + c.properties.COUNTYCODE));
+    const vis = !showProjects ? [] : PROJECTS.filter(p => !code || p.countyCodes.has(code));
+    const marks = [], lines = [];
+    vis.forEach(p => {
+      if (!code) {
+        const pt = p.tf.length ? tPt(p.tf[0]) : cPt(p.cf[0]);
+        marks.push({ key: p.id, p, pt, town: p.tf[0] || null });
+        return;
+      }
+      const tf = p.tf.filter(t => t.properties.COUNTYCODE === code);
+      if (tf.length) {
+        tf.forEach(t => marks.push({ key: p.id + "|" + t.properties.TOWNCODE, p, pt: tPt(t), town: t,
+          here: curTown && t === curTown }));
+        if (LINE_TYPES.has(p.type) && tf.length > 1) lines.push({ key: p.id, p, pts: tf.map(tPt) });
+      } else {
+        // 整個縣市的建設：區畫面放在目前這一區旁邊，縣市畫面放在縣市中心
+        marks.push({ key: p.id + "|all", p, pt: curTown ? tPt(curTown) : cPt(countyByCode.get(code)), town: null, whole: true });
+      }
+    });
+    // 同一點上的多個圓章排成一圈（偏移量是螢幕像素），放在地名下方
+    const base = code ? 22 : 11;
+    d3.group(marks, m => m.pt.map(v => Math.round(v * 2)).join(",")).forEach(arr => arr.forEach((m, i) => {
+      const n = arr.length, r = n === 1 ? 0 : code ? 11 + n * 1.6 : 4 + n, a = -Math.PI / 2 + i * 2 * Math.PI / n;
+      m.off = [Math.cos(a) * r, Math.sin(a) * r + base + (n > 1 ? r : 0)];
+    }));
+
+    gProjects.selectAll("path.prj-line").data(lines, d => d.key).join("path")
+      .attr("class", "prj-line").attr("stroke", d => d.p.st.c)
+      .attr("d", d => d3.line().curve(d3.curveCatmullRom.alpha(0.5))(d.pts));
+
+    const g = gProjects.selectAll("g.prj").data(marks, d => d.key).join(enter => {
+      const e = enter.append("g").attr("class", "prj");
+      e.append("circle").attr("class", "prj-halo").attr("r", 13);
+      e.append("circle").attr("class", "prj-dot").attr("r", 10);
+      e.append("text").attr("class", "prj-glyph").attr("dy", "0.05em");
+      return e;
+    });
+    g.classed("done", d => d.p.done).classed("here", d => !!d.here).classed("whole", d => !!d.whole)
+      .style("--c", d => d.p.st.c)
+      .on("pointerenter", (e, d) => { unlift(); showProjectTip(e, d.p); d3.select(e.currentTarget).raise().classed("hot", true); })
+      .on("pointermove", moveTooltip)
+      .on("pointerleave", e => { hideTooltip(); d3.select(e.currentTarget).classed("hot", false); })
+      .on("click", (e, d) => { e.stopPropagation(); hideTooltip(); goToProject(d.p, d.town); });
+    g.select("text").text(d => d.p.st.g);
+    stage.classList.toggle("prj-country", !code);
+    scaleProjects(state.k);
+  }
+
+  function scaleProjects(k) {
+    gProjects.selectAll("g.prj").attr("transform", d =>
+      `translate(${d.pt[0]},${d.pt[1]}) scale(${1 / k}) translate(${d.off[0]},${d.off[1]})`);
+  }
+
+  function showProjectTip(e, d) {
+    const ms = d.milestones || [];
+    const lastDone = ms.filter(m => m.status !== "預計").slice(-1)[0];
+    const next = ms.find(m => m.status === "預計");
+    const where = d.tf.length ? d.tf.slice(0, 4).map(t => t.properties.TOWNNAME).join("、") + (d.tf.length > 4 ? "…" : "")
+      : d.cf.map(c => c.properties.COUNTYNAME).join("、") + "整體";
+    tooltip.innerHTML = `
+      <div class="t-name">${esc(d.name)}</div>
+      <div class="t-eng"><span class="t-dot" style="background:${d.st.c}"></span>${esc(d.type || "建設")}・${esc(where)}</div>
+      ${lastDone ? `<div class="t-row"><span>${esc(lastDone.label)}</span><b>${fmtDate(lastDone.date)}</b></div>` : ""}
+      ${next ? `<div class="t-row"><span>${esc(next.label)}（預計）</span><b>${fmtDate(next.date)}</b></div>` : ""}
+      <div class="t-tip">${d.tf.length ? "點擊查看所在行政區的建案" : "整個縣市的建設，點這個縣市的任一區都看得到"}</div>`;
+    tooltip.classList.add("show"); moveTooltip(e);
+  }
+
+  // 點建設：跳到它經過的第一個區（目前縣市優先），並展開「相關建案」
+  async function goToProject(d, prefer) {
+    const code = state.county && state.county.properties.COUNTYCODE;
+    const town = prefer || d.tf.find(t => t.properties.COUNTYCODE === code) || d.tf[0];
+    if (!town) {
+      if (state.mode === "town") {   // 整個縣市的建設：直接展開目前這一區的「相關建案」
+        const acc = detail.querySelectorAll(".acc")[2];
+        if (acc && !acc.classList.contains("expanded")) acc.querySelector(".acc-head").click();
+        return;
+      }
+      const c = d.cf.find(c => c.properties.COUNTYCODE === code) || d.cf[0];
+      if (c && state.county !== c) await enterCounty(c);
+      return;
+    }
+    const county = countyByCode.get(town.properties.COUNTYCODE);
+    if (state.county !== county) await enterCounty(county);
+    await selectTown(town);
+    const acc = detail.querySelectorAll(".acc")[2];
+    if (acc && !acc.classList.contains("expanded")) acc.querySelector(".acc-head").click();
   }
 
   // ---------------- 繪製：縣市 ----------------
@@ -625,7 +746,10 @@
   function goUp() { if (state.mode === "town") leaveTown(); else if (state.mode === "county") goCountry(); }
   svg.on("click", goUp);
   backBtn.addEventListener("click", goUp);
-  document.addEventListener("keydown", e => { if (e.key === "Escape") goUp(); });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    if (!trendModal.hidden) closeTrendModal(); else goUp();
+  });
 
   function setStageMode() {
     stage.classList.toggle("is-county", state.mode !== "country");
@@ -633,6 +757,8 @@
     $("backLabel").textContent = state.mode === "town" ? state.county.properties.COUNTYNAME : "全台";
     $("transitLegend").hidden = state.mode === "country";
     if (state.mode === "town") renderDetail(); else detail.classList.remove("open");
+    closeTrendModal();
+    drawProjects();
   }
 
   // ---------------- 區層級右側資訊框 ----------------
@@ -692,26 +818,55 @@
         <div class="kv"><span>${esc(c.COUNTYNAME)}均價</span><b>${cInfo.price != null ? cInfo.price.toFixed(1) + "<small> 萬</small>" : "—"}</b></div>
         <div class="kv"><span>相對全市</span><b class="${cmp > 0 ? "up" : cmp < 0 ? "down" : ""}">${cmp != null ? (cmp > 0 ? "+" : "") + cmp.toFixed(1) + "%" : "—"}</b></div>
       </div>
+      ${(info.history || []).length >= 2 ? `<div class="trend-head"><span>每季走勢</span><button type="button" class="trend-expand" id="trendExpand" title="放大走勢圖"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>放大</button></div><div class="trend" id="trendBox"></div>` : ""}
       ${info.count ? `<p class="acc-note">近 12 個月 ${info.count} 筆成交（中位數）</p>` : ""}
       ${info.updated ? `<p class="acc-note">資料：${esc(info.updated)}</p>` : ""}`
       : loading ? LOADING : failed ? FAILED
       : emptyState(`${esc(t.TOWNNAME)}的房價資料尚未串接。<br>後端 <code>/api/towns/${t.TOWNCODE}</code> 回傳 <code>price</code> 後會顯示在這裡。`);
 
-    // 2. 適用政策
+    if ($("trendBox")) {
+      drawTrend($("trendBox"), info, t.TOWNNAME, c.COUNTYNAME);
+      $("trendExpand").addEventListener("click", e => { e.stopPropagation(); openTrendModal(info, t.TOWNNAME, c.COUNTYNAME); });
+      if (trendModalData && trendModalData.townName === t.TOWNNAME) { trendModalData.info = info; drawTrendModal(); }
+    }
+
+    // 2. 適用政策（中央＋本縣市；事件也列在這裡）
     const pol = info.policies || [];
-    $("accPolicySummary").textContent = pol.length ? `${pol.length} 項` : loading ? "讀取中…" : "尚無資料";
+    const nLocal = pol.filter(p => p.scope !== "全國").length;
+    $("accPolicySummary").textContent = pol.length ? (nLocal ? `${pol.length} 項・地方 ${nLocal}` : `${pol.length} 項`) : loading ? "讀取中…" : "尚無資料";
     $("accPolicy").innerHTML = pol.length
-      ? `<ul class="acc-list">${pol.map(p => `<li><b>${esc(p.title)}</b>${p.desc ? `<span>${esc(p.desc)}</span>` : ""}</li>`).join("")}</ul>`
+      ? itemList(pol, p => `
+        <div class="ev-head"><b>${esc(p.title)}</b>${dirTag(p.direction)}</div>
+        <div class="ev-meta">${[fmtDate(p.date), p.kind === "事件" ? "事件" : p.scope === "全國" ? "中央" : esc(c.COUNTYNAME), esc(p.issuer || p.category || "")].filter(Boolean).join("・")}</div>
+        ${p.desc ? `<span>${esc(p.desc)}</span>` : ""}${srcLink(p.source)}`)
       : loading ? LOADING : failed ? FAILED
       : emptyState("這裡會列出適用此區的房市政策，例如信用管制、囤房稅、青年購屋貸款、都更與危老條例等。");
 
-    // 3. 相關建案
+    // 3. 相關建案：公共建設（本區優先）＋ 預售屋新建案（實價登錄）
     const prj = info.projects || [];
-    $("accProjectSummary").textContent = prj.length ? `${prj.length} 案` : loading ? "讀取中…" : "尚無資料";
-    $("accProject").innerHTML = prj.length
-      ? `<ul class="acc-list">${prj.map(p => `<li><b>${esc(p.name)}</b>${p.desc ? `<span>${esc(p.desc)}</span>` : ""}</li>`).join("")}</ul>`
+    const pre = info.presale || [];
+    const nHere = prj.filter(p => p.scope === "本區").length;
+    $("accProjectSummary").textContent = prj.length || pre.length
+      ? [prj.length ? `建設 ${prj.length}` : "", pre.length ? `新建案 ${pre.length}` : ""].filter(Boolean).join("・")
+      : loading ? "讀取中…" : "尚無資料";
+    const prjHtml = prj.length ? itemList(prj, p => `
+        <div class="ev-head"><b>${esc(p.name)}</b>${dirTag(p.direction)}</div>
+        <div class="ev-meta">${[esc(p.type || ""), p.scope === "本區" ? `經過${esc(t.TOWNNAME)}` : `${esc(c.COUNTYNAME)}整體`].filter(Boolean).join("・")}</div>
+        ${p.desc ? `<span>${esc(p.desc)}</span>` : ""}
+        ${p.milestones && p.milestones.length ? `<ol class="ms">${p.milestones.map(m => `
+          <li class="${m.status === "預計" ? "plan" : "done"}${START_RE.test(m.label) ? " start" : ""}"><i></i><em>${fmtDate(m.date) || "—"}</em>${esc(m.label)}</li>`).join("")}</ol>` : ""}
+        ${srcLink(p.source)}`, nHere > 6 ? nHere : 6) : `<p class="acc-empty">這一區目前沒有整理到公共建設。</p>`;
+    const shortType = s => (s || "").replace(/\(.*\)/, "");
+    const preHtml = pre.length ? itemList(pre, p => `
+        <div class="ev-head"><b>${esc(p.name)}</b>${p.price ? `<em class="ev-price">${p.price}<small> 萬/坪</small></em>` : ""}</div>
+        <div class="ev-meta">${[esc(p.road || ""), esc(shortType(p.type)), p.floors ? `${p.floors} 樓` : ""].filter(Boolean).join("・")}</div>
+        <span>${p.before_window ? `${fmtDate(p.first.slice(0, 7))} 前已開賣` : `${fmtDate(p.first.slice(0, 7))} 開賣`}・已成交 ${p.units} 戶${p.last ? `・最近一筆 ${fmtDate(p.last.slice(0, 7))}` : ""}</span>`, 5)
+      : `<p class="acc-empty">實價登錄裡這一區近五年沒有預售屋建案。</p>`;
+    $("accProject").innerHTML = prj.length || pre.length ? `
+      <h4 class="acc-sub">公共建設<small>捷運、園區、社宅、重劃區…</small></h4>${prjHtml}
+      <h4 class="acc-sub">新建案<small>實價登錄預售屋・依開賣時間新到舊</small></h4>${preHtml}`
       : loading ? LOADING : failed ? FAILED
-      : emptyState("這裡會列出此區的重大建設與建案，例如捷運新線、重劃區、社會住宅、科學園區等。");
+      : emptyState("這裡會列出此區的重大建設與新建案，例如捷運新線、重劃區、社會住宅、科學園區，以及預售屋建案。");
 
     // 4. 走勢預測
     const fc = info.forecast;
@@ -722,6 +877,293 @@
       : emptyState("這裡會顯示依歷史價格、建設與政策推估的未來房價走勢。");
 
   }
+
+  // 政策／建設清單共用：超過 limit 筆時先收起來，按「顯示全部」展開
+  function itemList(items, row, limit = 6) {
+    const li = (x, hidden) => `<li class="ev${hidden ? " ev-more" : ""}">${row(x)}</li>`;
+    const more = items.length - limit;
+    return `<ul class="acc-list${more > 0 ? " collapsed" : ""}">${items.map((x, i) => li(x, i >= limit)).join("")}</ul>`
+      + (more > 0 ? `<button type="button" class="ev-toggle" onclick="this.previousElementSibling.classList.toggle('collapsed');this.textContent=this.previousElementSibling.classList.contains('collapsed')?'顯示全部（還有 ${more} 項）':'收起'">顯示全部（還有 ${more} 項）</button>` : "");
+  }
+  const DIR_CLASS = { "抑制": "down", "利空": "down", "支撐": "up", "利多": "up" };
+  const dirTag = d => d ? `<em class="ev-dir ${DIR_CLASS[d] || ""}">${esc(d)}</em>` : "";
+  const fmtDate = d => d ? esc(String(d).replace(/-/g, "/")) : "";
+  const srcLink = u => u && /^https?:\/\//.test(u) ? `<a class="ev-src" href="${esc(u)}" target="_blank" rel="noopener noreferrer">來源 ↗</a>` : "";
+
+  // ---------------- 當前價格：每季走勢＋政策／建設節點 ----------------
+  // 季 "2024Q1" → 該季中間的日期；事件日期 "2024"、"2024-03"、"2024-03-15" → Date
+  const qDate = q => { const [y, n] = q.split("Q").map(Number); return new Date(y, (n - 1) * 3 + 1, 15); };
+  const qStart = q => { const [y, n] = q.split("Q").map(Number); return new Date(y, (n - 1) * 3, 1); };
+  const qEnd = q => { const [y, n] = q.split("Q").map(Number); return new Date(y, n * 3, 0); };
+  function evDate(s) {
+    const m = /^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?/.exec(s || "");
+    if (!m) return null;
+    return new Date(+m[1], m[2] ? +m[2] - 1 : 6, m[3] ? +m[3] : m[2] ? 15 : 1);
+  }
+  const DIR_COLOR = { up: "#ff8a7a", down: "#6fd3a8", "": "#9aa8b6" };
+
+  // opt.big = 放大版（地圖上方的大面板）：字、節點、列距都放大
+  // 圖下方三列：政策（節點）、建設（施工期間長條＋里程碑）、新案（每季開賣的預售屋建案數）
+  const START_RE = /動工|開工|動土|施工|整地|復工/;
+  const END_RE = /通車|完工|啟用|營運|成圓|量產/;
+  function drawTrend(box, info, townName, countyName, opt = {}) {
+    const big = !!opt.big;
+    const hist = info.history || [], chist = info.county_history || [];
+    box.innerHTML = "";
+    const W0 = Math.max(280, Math.floor(box.clientWidth - (big ? 0 : 12)));
+    const F = big ? 13 : 11;
+    const m = { l: big ? 52 : 38, r: big ? 18 : 10, t: big ? 16 : 12 };
+    const x0 = qStart(hist[0][0]), x1 = qEnd(hist[hist.length - 1][0]);
+    const x = d3.scaleTime().domain([x0, x1]).range([m.l, W0 - m.r]);
+    const clampX = d => x(d < x0 ? x0 : d > x1 ? x1 : d);
+    const S = big ? 6 : 4.6, stackGap = big ? 8.5 : 6.5, maxStack = big ? 3 : 2;
+
+    // ---- 政策節點 ----
+    const evs = [];
+    (info.policies || []).forEach(p => {
+      const d = evDate(p.date);
+      if (d && d >= x0 && d <= x1) evs.push({ lane: 0, d, dir: DIR_CLASS[p.direction] || "", local: p.scope !== "全國",
+        title: p.title, sub: `${fmtDate(p.date)}・${p.kind === "事件" ? "事件" : p.scope === "全國" ? "中央" : esc(countyName)}${p.direction ? "・" + esc(p.direction) : ""}` });
+    });
+
+    // ---- 建設：每案一列，畫「動工 → 通車／完工」的施工期間，再把里程碑點在上面 ----
+    const bars = [];
+    (info.projects || []).forEach(p => {
+      const ms = (p.milestones || []).map(mm => ({ ...mm, d: evDate(mm.date) })).filter(mm => mm.d).sort((a, b) => a.d - b.d);
+      if (!ms.length) return;
+      const st = ms.find(mm => START_RE.test(mm.label) && mm.status !== "預計");
+      const done = ms.find(mm => END_RE.test(mm.label) && mm.status !== "預計");
+      const plan = ms.find(mm => END_RE.test(mm.label) && mm.status === "預計");
+      const s = st ? st.d : null;
+      const e = done ? done.d : null;
+      const inRange = ms.some(mm => mm.d >= x0 && mm.d <= x1) || (s && s < x1 && (!e || e > x0));
+      if (!inRange) return;
+      bars.push({ p, s, e, plan, sDate: st && st.date, eDate: done && done.date, ms: ms.filter(mm => mm.d >= x0 && mm.d <= x1), dir: DIR_CLASS[p.direction] || "",
+        local: p.scope === "本區", sortKey: s || (ms[0] && ms[0].d) });
+    });
+    bars.sort((a, b) => (b.local - a.local) || (a.sortKey - b.sortKey));
+    const maxBars = big ? 8 : 5;
+    const shownBars = bars.slice(0, maxBars);
+
+    // ---- 新案：預售屋第一筆簽約落在哪一季 ----
+    const qKey = d => `${d.getFullYear()}Q${Math.floor(d.getMonth() / 3) + 1}`;
+    const launches = d3.rollup((info.presale || []).filter(p => !p.before_window && p.first)
+      .map(p => ({ ...p, d: evDate(p.first) })).filter(p => p.d >= x0 && p.d <= x1), v => v, p => qKey(p.d));
+    const qs = hist.map(h => h[0]);
+    const launchQ = qs.map(q => ({ q, list: (launches.get(q) || []).sort((a, b) => b.units - a.units) }));
+    const maxLaunch = d3.max(launchQ, l => l.list.length) || 0;
+
+    // ---- 版面 ----
+    const plotH = big ? Math.max(170, (opt.height || 420) - 150 - (shownBars.length * 24) - 50) : 150;
+    const plotB = m.t + plotH, axisY = plotB + F + 6;
+    const laneTitle = big ? 30 : 26;
+    const polY = axisY + (big ? 40 : 30);
+    const barRow = big ? 24 : 10;
+    const prjTop = polY + laneTitle - 8 + (big ? 10 : 0), prjY = i => prjTop + i * barRow;
+    const prjBottom = prjTop + Math.max(1, shownBars.length) * barRow;
+    const newTop = prjBottom + (big ? 14 : 10), newH = big ? 40 : 28, newBase = newTop + newH;
+    const H0 = newBase + (big ? 8 : 6);
+
+    const y = (() => {
+      const cPts0 = chist.filter(p => qDate(p[0]) >= x0 && qDate(p[0]) <= x1);
+      const vals = hist.map(p => p[1]).concat(cPts0.map(p => p[1]));
+      return d3.scaleLinear().domain(d3.extent(vals)).nice(big ? 6 : 4).range([plotB, m.t]);
+    })();
+    const cPts = chist.filter(p => qDate(p[0]) >= x0 && qDate(p[0]) <= x1);
+    const line = d3.line().x(p => x(qDate(p[0]))).y(p => y(p[1])).curve(d3.curveMonotoneX);
+
+    evs.sort((a, b) => a.d - b.d);
+    const lastX = [];
+    evs.forEach(e => {
+      e.x = x(e.d);
+      let k = 0; while (k < maxStack && lastX[k] != null && e.x - lastX[k] < S * 1.6) k++;
+      lastX[k] = e.x; e.y = polY - k * stackGap;
+    });
+
+    const svgT = d3.create("svg").attr("class", `trend-svg${big ? " big" : ""}`)
+      .attr("width", W0).attr("height", H0).attr("viewBox", `0 0 ${W0} ${H0}`).style("--f", F + "px");
+    const years = d3.timeYear.range(d3.timeYear.ceil(x0), x1);
+    const yearBands = [x0, ...years].map((d, i, a) => [d, a[i + 1] || x1]);
+    svgT.append("g").selectAll("rect").data(yearBands.filter((_, i) => i % 2 === 1)).join("rect").attr("class", "tr-band")
+      .attr("x", d => x(d[0])).attr("width", d => x(d[1]) - x(d[0])).attr("y", m.t).attr("height", H0 - m.t);
+    const yt = y.ticks(big ? 6 : 4);
+    svgT.append("g").selectAll("line").data(yt).join("line").attr("class", "tr-grid")
+      .attr("x1", m.l).attr("x2", W0 - m.r).attr("y1", d => y(d)).attr("y2", d => y(d));
+    svgT.append("g").selectAll("text").data(yt).join("text").attr("class", "tr-ytick")
+      .attr("x", m.l - 8).attr("y", d => y(d)).text(d => d);
+    svgT.append("g").selectAll("text").data(yearBands).join("text").attr("class", "tr-xtick")
+      .attr("x", d => (x(d[0]) + x(d[1])) / 2).attr("y", axisY).text(d => d[0].getFullYear())
+      .style("display", d => x(d[1]) - x(d[0]) < F * 2.6 ? "none" : null);
+    // 列標題與分隔線
+    [["政策", polY], ["建設", prjTop + (prjBottom - prjTop) / 2 - barRow / 2 + 1], ["新案", newTop + newH / 2]]
+      .forEach(([t, ly]) => svgT.append("text").attr("class", "tr-lane").attr("x", 2).attr("y", ly).text(t));
+    svgT.append("line").attr("class", "tr-lane-line").attr("x1", m.l).attr("x2", W0 - m.r).attr("y1", polY).attr("y2", polY);
+    [prjTop - barRow / 2 - 2, newTop - 3].forEach(ly => svgT.append("line").attr("class", "tr-lane-sep")
+      .attr("x1", 0).attr("x2", W0 - m.r).attr("y1", ly).attr("y2", ly));
+    svgT.append("line").attr("class", "tr-lane-line").attr("x1", m.l).attr("x2", W0 - m.r).attr("y1", newBase).attr("y2", newBase);
+
+    const guide = svgT.append("line").attr("class", "tr-guide").attr("y1", m.t).attr("y2", H0 - 2).style("opacity", 0);
+
+    // 價格線與每季的點
+    if (cPts.length >= 2) svgT.append("path").attr("class", "tr-county").attr("d", line(cPts));
+    svgT.append("path").attr("class", "tr-town").attr("d", line(hist));
+    if (cPts.length >= 2) svgT.append("g").selectAll("circle").data(cPts).join("circle").attr("class", "tr-cpt")
+      .attr("cx", p => x(qDate(p[0]))).attr("cy", p => y(p[1])).attr("r", big ? 3 : 2.3);
+    svgT.append("g").selectAll("circle").data(hist).join("circle").attr("class", "tr-pt")
+      .attr("cx", p => x(qDate(p[0]))).attr("cy", p => y(p[1])).attr("r", big ? 4 : 3);
+    const dot = svgT.append("circle").attr("class", "tr-dot").attr("r", big ? 5 : 4).style("opacity", 0);
+
+    // 政策節點
+    const evG = svgT.append("g").selectAll("path").data(evs).join("path")
+      .attr("class", d => `tr-ev${d.local ? " local" : ""}`)
+      .attr("d", `M0,${-S}L${S},0L0,${S}L${-S},0Z`)
+      .attr("transform", d => `translate(${d.x},${d.y})`)
+      .attr("stroke", d => DIR_COLOR[d.dir]).attr("fill", d => d.local ? DIR_COLOR[d.dir] : "#0e151d");
+
+    // 建設：施工期間長條（還沒完工的延伸到最右邊、用斜線表示施工中）
+    const defs = svgT.append("defs");
+    ["up", "down", ""].forEach(k => {
+      const pat = defs.append("pattern").attr("id", `hatch-${k || "n"}-${big ? "b" : "s"}`).attr("width", 6).attr("height", 6)
+        .attr("patternUnits", "userSpaceOnUse").attr("patternTransform", "rotate(45)");
+      pat.append("rect").attr("width", 6).attr("height", 6).attr("fill", DIR_COLOR[k]).attr("opacity", .22);
+      pat.append("line").attr("x1", 0).attr("y1", 0).attr("x2", 0).attr("y2", 6).attr("stroke", DIR_COLOR[k]).attr("stroke-width", 3).attr("opacity", .75);
+    });
+    const barG = svgT.append("g").selectAll("g").data(shownBars).join("g").attr("class", "tr-bar")
+      .attr("transform", (d, i) => `translate(0,${prjY(i)})`);
+    barG.each(function (d) {
+      const g = d3.select(this), bh = big ? 7 : 5.5;
+      d.y = 0;
+      if (d.s && d.s < x1 && (!d.e || d.e > x0)) {
+        const xa = clampX(d.s), xb = d.e ? clampX(d.e) : x(x1);
+        g.append("rect").attr("class", `tr-bar-rect${d.e ? "" : " ongoing"}`).attr("x", xa).attr("y", -bh / 2)
+          .attr("width", Math.max(2, xb - xa)).attr("height", bh).attr("rx", bh / 2)
+          .attr("fill", d.e ? DIR_COLOR[d.dir] : `url(#hatch-${d.dir || "n"}-${big ? "b" : "s"})`)
+          .attr("opacity", d.e ? .55 : 1);
+        if (d.s < x0) g.append("path").attr("class", "tr-bar-arrow").attr("d", `M${x(x0) + 1},0l5,-${bh / 2 + 1}v${bh + 2}z`).attr("fill", DIR_COLOR[d.dir]);
+      }
+      g.selectAll("path.tr-ms").data(d.ms).join("path").attr("class", "tr-ms")
+        .attr("d", mm => START_RE.test(mm.label) ? `M0,${-S}L${S * .9},${S * .6}H${-S * .9}Z`
+          : `M${-S * .75},${-S * .75}H${S * .75}V${S * .75}H${-S * .75}Z`)
+        .attr("transform", mm => `translate(${x(mm.d)},0)`)
+        .attr("stroke", DIR_COLOR[d.dir]).attr("fill", mm => mm.status === "預計" ? "#0e151d" : DIR_COLOR[d.dir]);
+      if (big) {      // 放大版：在長條左上方寫建設名稱
+        const lx = Math.max(m.l, d.s ? clampX(d.s) : (d.ms[0] ? x(d.ms[0].d) : m.l)) + 2;
+        g.append("text").attr("class", "tr-bar-label").attr("x", Math.min(lx, W0 - m.r - 160)).attr("y", -bh / 2 - 6)
+          .text(d.p.name.length > 22 ? d.p.name.slice(0, 21) + "…" : d.p.name);
+      }
+    });
+
+    // 新案：每季開賣的建案數（長條）
+    const bw = Math.max(3, (x(qEnd(qs[0])) - x(qStart(qs[0]))) * 0.55);
+    const ny = d3.scaleLinear().domain([0, Math.max(1, maxLaunch)]).range([newBase, newTop]);
+    const newG = svgT.append("g").selectAll("rect").data(launchQ.filter(l => l.list.length)).join("rect").attr("class", "tr-new")
+      .attr("x", l => x(qDate(l.q)) - bw / 2).attr("width", bw)
+      .attr("y", l => ny(l.list.length)).attr("height", l => newBase - ny(l.list.length)).attr("rx", 1.5);
+    if (maxLaunch && big) svgT.append("text").attr("class", "tr-new-max").attr("x", W0 - m.r).attr("y", newTop - 1).text(`最多 ${maxLaunch} 案/季`);
+
+    box.appendChild(svgT.node());
+    const tip = document.createElement("div");
+    tip.className = "trend-tip";
+    box.appendChild(tip);
+    const legend = document.createElement("div");
+    legend.className = "trend-legend";
+    legend.innerHTML = `<span><i class="lg-town"></i>${esc(townName)}</span>${cPts.length >= 2 ? `<span><i class="lg-county"></i>${esc(countyName)}</span>` : ""}
+      <span><i class="lg-pol"></i>政策</span><span><i class="lg-bar"></i>施工期間</span><span><i class="lg-hatch"></i>施工中</span>
+      <span><i class="lg-start"></i>動工</span><span><i class="lg-new"></i>新案開賣數</span>
+      <span><i class="lg-up"></i>利多／支撐</span><span><i class="lg-down"></i>抑制</span>
+      ${bars.length > shownBars.length ? `<span class="muted">建設另有 ${bars.length - shownBars.length} 案未畫出</span>` : ""}<em>萬元/坪・每季中位數</em>`;
+    box.appendChild(legend);
+
+    const svgEl = svgT.node();
+    const showTip = (html, px, py) => {
+      tip.innerHTML = html;
+      tip.classList.add("show");
+      const sr = svgEl.getBoundingClientRect(), br = box.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+      tip.style.left = Math.max(0, Math.min(br.width - tw, sr.left - br.left + px - tw / 2)) + "px";
+      tip.style.top = big ? Math.max(4, sr.top - br.top + py - th - 16) + "px" : "";
+    };
+    const clearHot = () => { evG.classed("hot", false); barG.classed("hot", false); newG.classed("hot", false); };
+    const hide = () => { tip.classList.remove("show"); guide.style("opacity", 0); dot.style("opacity", 0); clearHot(); };
+    const fmtMs = mm => `${fmtDate(mm.date)} ${esc(mm.label)}${mm.status === "預計" ? "（預計）" : ""}`;
+
+    svgT.on("pointermove", e => {
+      const sr = svgEl.getBoundingClientRect();
+      const px = e.clientX - sr.left, py = e.clientY - sr.top;
+      clearHot();
+      if (py > plotB + F + 2 && py < prjTop - barRow / 2 - 2) {           // 政策列
+        const near = evs.filter(v => Math.abs(v.x - px) < S + 3);
+        if (near.length) {
+          evG.classed("hot", d => near.includes(d));
+          guide.attr("x1", near[0].x).attr("x2", near[0].x).style("opacity", 1); dot.style("opacity", 0);
+          showTip(near.slice(0, 4).map(v => `<b>${esc(v.title)}</b><span>${v.sub}</span>`).join("")
+            + (near.length > 4 ? `<span>…還有 ${near.length - 4} 項</span>` : ""), near[0].x, polY - 10);
+          return;
+        }
+      } else if (py >= prjTop - barRow / 2 - 2 && py < newTop - 3 && shownBars.length) {   // 建設列
+        const i = Math.max(0, Math.min(shownBars.length - 1, Math.round((py - prjTop) / barRow)));
+        const b = shownBars[i];
+        barG.classed("hot", d => d === b);
+        guide.attr("x1", px).attr("x2", px).style("opacity", 1); dot.style("opacity", 0);
+        const allMs = (b.p.milestones || []).map(fmtMs);
+        showTip(`<b>${esc(b.p.name)}</b><span>${esc(b.p.type || "建設")}・${b.local ? "經過" + esc(townName) : esc(countyName) + "整體"}</span>
+          ${b.s ? `<span>施工期間：${fmtDate(b.sDate)} 起${b.e ? "，" + fmtDate(b.eDate) + " 完成" : "，施工中"}</span>` : ""}
+          ${allMs.slice(0, 5).map(t => `<span>・${t}</span>`).join("")}`, px, prjY(i) - 8);
+        return;
+      } else if (py >= newTop - 3) {                                       // 新案列
+        const q = launchQ[d3.minIndex(launchQ, l => Math.abs(x(qDate(l.q)) - px))];
+        if (q && q.list.length) {
+          newG.classed("hot", l => l === q);
+          const gx = x(qDate(q.q));
+          guide.attr("x1", gx).attr("x2", gx).style("opacity", 1); dot.style("opacity", 0);
+          const units = d3.sum(q.list, p => p.units);
+          showTip(`<b>${q.q.replace("Q", " 第")}季 新開賣 ${q.list.length} 案（已售 ${units} 戶）</b>`
+            + q.list.slice(0, 5).map(p => `<span>${esc(p.name)}・${p.units} 戶${p.price ? `・<em>${p.price}</em> 萬/坪` : ""}</span>`).join("")
+            + (q.list.length > 5 ? `<span>…還有 ${q.list.length - 5} 案</span>` : ""), gx, newTop - 6);
+          return;
+        }
+      }
+      if (py > plotB + F) { tip.classList.remove("show"); guide.style("opacity", 0); dot.style("opacity", 0); return; }
+      const d = x.invert(px);
+      const i = d3.minIndex(hist, p => Math.abs(qDate(p[0]) - d));
+      const p = hist[i], cp = cPts.find(c => c[0] === p[0]);
+      const gx = x(qDate(p[0]));
+      guide.attr("x1", gx).attr("x2", gx).style("opacity", 1);
+      dot.attr("cx", gx).attr("cy", y(p[1])).style("opacity", 1);
+      const prev = hist[i - 4];
+      const yoy = prev ? (p[1] / prev[1] - 1) * 100 : null;
+      const nq = (launches.get(p[0]) || []).length;
+      showTip(`<b>${p[0].replace("Q", " 第")}季</b>
+        <span>${esc(townName)} <em>${p[1].toFixed(1)}</em> 萬/坪（${p[2]} 筆）</span>
+        ${yoy != null ? `<span>年增 <em class="${yoy > 0 ? "up" : "down"}">${yoy > 0 ? "+" : ""}${yoy.toFixed(1)}%</em></span>` : ""}
+        ${cp ? `<span>${esc(countyName)} <em>${cp[1].toFixed(1)}</em> 萬/坪</span>` : ""}
+        ${nq ? `<span>本季新開賣 ${nq} 個建案</span>` : ""}`, gx, y(p[1]));
+    }).on("pointerleave", hide);
+  }
+
+  // ---------------- 放大的走勢圖面板 ----------------
+  const trendModal = document.getElementById("trendModal");
+  let trendModalData = null;
+  function openTrendModal(info, townName, countyName) {
+    trendModalData = { info, townName, countyName };
+    $("trendModalTitle").textContent = `${countyName} ${townName}・房價走勢與政策、建設`;
+    trendModal.hidden = false;
+    trendModal.style.setProperty("--detail-w", detailWidth() + "px");
+    requestAnimationFrame(() => { trendModal.classList.add("open"); drawTrendModal(); });
+  }
+  function drawTrendModal() {
+    if (!trendModalData || trendModal.hidden) return;
+    const box = $("trendBig");
+    const d = trendModalData;
+    drawTrend(box, d.info, d.townName, d.countyName, { big: true, height: box.clientHeight - 40 });
+  }
+  function closeTrendModal() {
+    if (trendModal.hidden) return;
+    trendModal.classList.remove("open");
+    trendModal.hidden = true;
+    trendModalData = null;
+  }
+  document.getElementById("trendModalClose").addEventListener("click", e => { e.stopPropagation(); closeTrendModal(); });
+  ["click", "pointerdown", "wheel"].forEach(t => trendModal.addEventListener(t, e => e.stopPropagation()));
 
   // 小型走勢圖：history 為歷史每坪價，predict 為預測值（虛線）
   function sparkline(hist, pred) {
@@ -870,10 +1312,16 @@
     });
     gTransit.selectAll("path").attr("d", d => lineD(d.c));
     gStations.selectAll("circle").attr("cx", d => projection(d.xy)[0]).attr("cy", d => projection(d.xy)[1]);
+    drawProjects();
     viewport.interrupt("fly");
     applyView(state.mode === "town" ? townView(state.town) : state.mode === "county" ? countyView(state.county) : countryView());
     layoutStationLabels();
-    if (state.mode === "town") detail.style.setProperty("--detail-w", detailWidth() + "px");
+    if (state.mode === "town") {
+      detail.style.setProperty("--detail-w", detailWidth() + "px");
+      trendModal.style.setProperty("--detail-w", detailWidth() + "px");
+      if ($("trendBox") && state.town) fillDetail(townDetailCache.get(state.town.properties.TOWNCODE) || null, false);
+      drawTrendModal();
+    }
   }
   let rt;
   window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(redrawAll, 120); });
@@ -888,7 +1336,16 @@
     applyView(countryView());
     renderPanel();
     introAnimation();
+    API.projects().then(setProjects).catch(e => console.warn("[API] 讀取建設失敗", e));
   })();
+
+  document.getElementById("prjToggle").addEventListener("click", e => {
+    e.stopPropagation();
+    showProjects = !showProjects;
+    e.currentTarget.classList.toggle("on", showProjects);
+    e.currentTarget.setAttribute("aria-pressed", showProjects);
+    drawProjects();
+  });
 
   // 給之後串資料用的小工具：在 console 輸入 TW.listCodes('高雄市')
   window.TW = {

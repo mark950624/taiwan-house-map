@@ -1,6 +1,7 @@
 /* 前端 API 層：所有跟後端的溝通都集中在這裡（格式見 docs/API.md）
  *   GET {API_BASE}/api/overview          各縣市、各區的每坪均價（地圖上色用）
- *   GET {API_BASE}/api/towns/{TOWNCODE}  單一區的完整資料（右側四個框用）
+ *   GET {API_BASE}/api/towns/{TOWNCODE}  單一區的完整資料（右側四個框用，含每季價格歷史）
+ *   GET {API_BASE}/api/projects          所有建設（地圖上的建設標記用）
  * 網站要透過伺服器開啟（run.py → 1. 啟動網站），直接雙擊 index.html 會讀不到資料。
  */
 window.API = (() => {
@@ -27,5 +28,6 @@ window.API = (() => {
   return {
     overview: () => getJSON("/api/overview"),
     townDetail: (townCode, { onSlow } = {}) => getJSON(`/api/towns/${encodeURIComponent(townCode)}`, { onSlow }),
+    projects: () => getJSON("/api/projects"),
   };
 })();

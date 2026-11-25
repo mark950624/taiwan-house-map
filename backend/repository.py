@@ -4,7 +4,9 @@ API 只透過這裡的函式拿資料。目前讀 backend/data.json（現在是�
 之後接上真正的資料庫（SQLite / PostgreSQL）或你的爬蟲、預測模型結果時，
 只要改這個檔案裡的函式，app.py 和前端都不用動。
 """
+import csv
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -32,11 +34,268 @@ def get_overview() -> dict:
 
 
 def get_town_detail(town_code: str) -> Optional[dict]:
-    """回傳單一區的完整資料；沒有這一區就回傳 None（API 會回 404）"""
+    """回傳單一區的完整資料；房價和政策建設都沒有才回傳 None（API 會回 404）"""
     town = _load_data().get("towns", {}).get(town_code)
-    if town is None:
+    policies, projects = _town_events(town_code)
+    if town is None and not policies and not projects and not _town_presale(town_code):
         return None
-    return {"code": town_code, **town}
+    detail = {"code": town_code, **(town or {})}
+    names = _town_names().get(town_code)
+    if names:
+        county = _load_data().get("counties", {}).get(names[2]) or {}
+        detail["county_name"] = names[0]
+        if county.get("history"):
+            detail["county_history"] = county["history"]
+    if policies:
+        detail["policies"] = policies
+    if projects:
+        detail["projects"] = projects
+    presale = _town_presale(town_code)
+    if presale:
+        detail["presale"] = presale
+    return detail
+
+
+# ---------------------------------------------------------------------------
+# 政策與建設（events.py 產生的 backend/events.csv）
+# ---------------------------------------------------------------------------
+
+EVENTS_FILE = Path(__file__).with_name("events.csv")
+TOWNS_JS = Path(__file__).resolve().parent.parent / "data" / "taiwan-towns.js"
+CITYWIDE = {"新竹市", "嘉義市"}          # 實價登錄只有全市資料的市，建設一律算全市
+
+
+def _norm(s: str) -> str:
+    return (s or "").replace("臺", "台").strip()
+
+
+def _split(s: str) -> list:
+    return [p.strip() for p in re.split(r"[、,，/／\s]+", _norm(s)) if p.strip()]
+
+
+@lru_cache(maxsize=1)
+def _topology() -> dict:
+    """讀前端地圖用的 data/taiwan-towns.js（行政區代碼、名稱）"""
+    try:
+        text = TOWNS_JS.read_text(encoding="utf-8")
+        return json.loads(text[text.index("{"): text.rindex("}") + 1])
+    except (OSError, ValueError):
+        return {}
+
+
+@lru_cache(maxsize=1)
+def _town_names() -> dict:
+    """TOWNCODE → (縣市, 區, COUNTYCODE)"""
+    out = {}
+    for g in _topology().get("objects", {}).get("towns", {}).get("geometries", []):
+        p = g.get("properties") or {}
+        if p.get("TOWNCODE"):
+            out[p["TOWNCODE"]] = (_norm(p.get("COUNTYNAME")), _norm(p.get("TOWNNAME")), p.get("COUNTYCODE", ""))
+    return out
+
+
+@lru_cache(maxsize=1)
+def _name_index() -> tuple:
+    """(縣市, 區) → TOWNCODE、縣市 → COUNTYCODE"""
+    towns, counties = {}, {}
+    for code, (county, town, ccode) in _town_names().items():
+        towns[(county, town)] = code
+        counties[county] = ccode
+    return towns, counties
+
+
+def _read_csv_rows(path: Path) -> list:
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "cp950", "utf-16"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        text = raw.decode("utf-8", errors="replace")
+    return list(csv.DictReader(text.splitlines()))
+
+
+def _pick_source(s: str) -> Optional[str]:
+    urls = [u for u in (s or "").split() if u.startswith("http")]
+    if not urls:
+        return None
+    direct = [u for u in urls if "news.google.com" not in u]
+    return (direct or urls)[0]
+
+
+_events_cache = {"mtime": None, "rows": []}
+
+
+def _events() -> list:
+    """讀 events.csv；檔案有更新（mtime 變了）就重讀，不用重開伺服器"""
+    try:
+        mtime = EVENTS_FILE.stat().st_mtime
+    except OSError:
+        return []
+    if _events_cache["mtime"] != mtime:
+        try:
+            _events_cache["rows"] = _read_csv_rows(EVENTS_FILE)
+            _events_cache["mtime"] = mtime
+        except OSError:
+            return _events_cache["rows"]
+    return _events_cache["rows"]
+
+
+def _area_scope(row: dict, county: str, town: str) -> Optional[str]:
+    """這筆資料跟 (縣市, 區) 的關係：'本區'、'全市'、'全國'，不相關回傳 None"""
+    counties = _split(row.get("縣市"))
+    if not counties or "全國" in counties:
+        return "全國"
+    if county not in counties:
+        return None
+    if county in CITYWIDE:
+        return "全市"
+    entries = _split(row.get("行政區"))
+    mine = []
+    for e in entries:
+        hit = next((c for c in counties if e.startswith(c)), None)
+        if hit:                                   # 「台北市中正區」這種跨縣市寫法
+            if hit == county:
+                mine.append(e[len(hit):])
+        elif len(counties) == 1:                  # 只寫「中正區」
+            mine.append(e)
+    if not entries or (mine and "" in mine):      # 沒寫區或只寫縣市名
+        return "全市"
+    if not mine:
+        return None                               # 有寫區，但都是別的縣市的
+    return "本區" if town in mine else None
+
+
+def _date_key(d: str) -> str:
+    return (d or "").ljust(10, "0")
+
+
+def _town_events(town_code: str) -> tuple:
+    names = _town_names().get(town_code)
+    if not names:
+        return [], []
+    county, town, _ = names
+    policies, projects = [], {}
+    for r in _events():
+        kind = r.get("類型", "")
+        scope = _area_scope(r, county, town)
+        if scope is None:
+            continue
+        if kind in ("政策", "事件"):
+            policies.append({
+                "title": r.get("名稱", ""),
+                "desc": r.get("說明") or None,
+                "kind": kind,
+                "date": r.get("日期") or None,
+                "date_type": r.get("日期性質") or None,
+                "direction": r.get("方向") or None,
+                "category": r.get("分類") or None,
+                "issuer": r.get("發布單位") or None,
+                "scope": scope,
+                "origin": r.get("來源方式") or None,
+                "source": _pick_source(r.get("來源")),
+            })
+        elif kind == "建設":
+            pid = r.get("編號") or r.get("名稱")
+            p = projects.setdefault(pid, {
+                "name": r.get("名稱", ""),
+                "desc": r.get("說明") or None,
+                "type": r.get("分類") or None,
+                "direction": r.get("方向") or None,
+                "scope": scope,
+                "source": _pick_source(r.get("來源")),
+                "milestones": [],
+            })
+            if r.get("節點") or r.get("日期"):
+                p["milestones"].append({
+                    "label": r.get("節點") or "",
+                    "date": r.get("日期") or None,
+                    "status": r.get("狀態") or None,
+                    "origin": r.get("來源方式") or None,
+                })
+    policies.sort(key=lambda p: _date_key(p["date"]), reverse=True)
+    order = {"本區": 0, "全市": 1, "全國": 2}
+    plist = list(projects.values())
+    for p in plist:
+        p["milestones"].sort(key=lambda m: _date_key(m["date"]))
+    plist.sort(key=lambda p: max((_date_key(m["date"]) for m in p["milestones"]), default=""), reverse=True)
+    plist.sort(key=lambda p: order.get(p["scope"], 3))      # 本區優先，同層級內新的在前
+    return policies, plist
+
+
+def _project_places(row: dict) -> tuple:
+    """建設經過的 (TOWNCODE 清單, 只到縣市層級的 COUNTYCODE 清單)，依 行政區 欄位的順序"""
+    tidx, cidx = _name_index()
+    counties = [c for c in _split(row.get("縣市")) if c in cidx]
+    towns, whole = [], []
+    for e in _split(row.get("行政區")):
+        hit = next((c for c in sorted(counties, key=len, reverse=True) if e.startswith(c)), None)
+        county, town = (hit, e[len(hit):]) if hit else ((counties[0], e) if len(counties) == 1 else (None, e))
+        if county is None:
+            continue
+        if not town or county in CITYWIDE:
+            if county not in whole:
+                whole.append(county)
+        elif (county, town) in tidx and tidx[(county, town)] not in towns:
+            towns.append(tidx[(county, town)])
+    covered = {_town_names()[t][0] for t in towns} | set(whole)
+    whole += [c for c in counties if c not in covered]       # 有寫縣市、沒寫到它的區 → 整個縣市
+    return towns, [cidx[c] for c in whole]
+
+
+PRESALE_FILE = Path(__file__).with_name("presale.json")
+_presale_cache = {"mtime": None, "data": {}}
+
+
+def _presale() -> dict:
+    """price.py 從實價登錄預售屋整理出的新建案；檔案更新就重讀"""
+    try:
+        mtime = PRESALE_FILE.stat().st_mtime
+    except OSError:
+        return {}
+    if _presale_cache["mtime"] != mtime:
+        try:
+            _presale_cache["data"] = json.loads(PRESALE_FILE.read_text(encoding="utf-8"))
+            _presale_cache["mtime"] = mtime
+        except (OSError, ValueError):
+            pass
+    return _presale_cache["data"]
+
+
+def _town_presale(town_code: str) -> list:
+    data = _presale()
+    names = _town_names().get(town_code)
+    lst = data.get("towns", {}).get(town_code)
+    if lst is None and names and names[0] in CITYWIDE:       # 新竹市、嘉義市不分區
+        lst = data.get("counties", {}).get(names[0])
+    return lst or []
+
+
+def get_projects() -> list:
+    """所有建設（地圖標記用）：每案一筆，含經過的行政區代碼與里程碑"""
+    projects = {}
+    for r in _events():
+        if r.get("類型") != "建設":
+            continue
+        pid = r.get("編號") or r.get("名稱")
+        p = projects.get(pid)
+        if p is None:
+            towns, counties = _project_places(r)
+            if not towns and not counties:
+                continue
+            p = projects[pid] = {
+                "id": pid, "name": r.get("名稱", ""), "type": r.get("分類") or None,
+                "direction": r.get("方向") or None, "desc": r.get("說明") or None,
+                "source": _pick_source(r.get("來源")), "towns": towns, "counties": counties, "milestones": [],
+            }
+        if r.get("節點") or r.get("日期"):
+            p["milestones"].append({"label": r.get("節點") or "", "date": r.get("日期") or None,
+                                    "status": r.get("狀態") or None, "origin": r.get("來源方式") or None})
+    for p in projects.values():
+        p["milestones"].sort(key=lambda m: _date_key(m["date"]))
+    return list(projects.values())
 
 
 # 之後改成資料庫時，大概會像這樣：

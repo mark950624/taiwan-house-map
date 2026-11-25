@@ -14,6 +14,8 @@
   district_summary.csv  各區最近 12 個月每坪均價
   county_summary.csv    各縣市最近 12 個月每坪均價
   yearly_summary.csv    各區、各縣市每一年的每坪均價
+  quarterly_summary.csv 各區、各縣市每一季的每坪中位數（網站走勢圖用，也寫進 data.json）
+  presale_projects.csv  預售屋新建案：建案名稱、開賣時間、戶數、均價（網站「相關建案」用，也寫進 backend/presale.json）
 並更新 backend/data.json（網站地圖依每坪均價上色）
 
 資料來源：內政部不動產交易實價查詢服務網 https://plvr.land.moi.gov.tw/DownloadOpenData
@@ -56,9 +58,11 @@ ROOT = Path(__file__).resolve().parent                  # 專案根目錄（inde
 RAW_DIR = ROOT / "price_data" / "raw"                   # 下載下來的原始 zip
 OUTPUT_DIR = ROOT / "price_data" / "output"             # 整理好的 CSV
 BACKEND_DATA = ROOT / "backend" / "data.json"           # 網站後端讀的資料
+BACKEND_PRESALE = BACKEND_DATA.with_name("presale.json")             # 各區預售屋新建案（網站「相關建案」用）
 TOWNS_TOPO = ROOT / "data" / "taiwan-towns.js"          # 用來對照行政區代碼
 
 SQM_PER_PING = 3.305785                                 # 1 坪 = 3.305785 平方公尺
+MIN_QUARTER_SAMPLES = 3                                 # 一季少於幾筆就不畫在走勢圖上
 DEFAULT_SEASONS = 20                                    # 預設抓幾季（20 季 = 5 年）
 PARALLEL_DOWNLOADS = 3                                  # 同時下載幾季（網站限制整個 IP 的總頻寬，開更多不會比較快）
 
@@ -120,6 +124,7 @@ RECORD_FIELDS = [
     "special",             # 1 = 特殊交易，不列入均價
     "residential",         # 1 = 住宅類，列入均價
     "dup_key",             # 去重用的房屋指紋
+    "project",             # 建案名稱（只有預售屋有）
 ]
 
 
@@ -250,6 +255,8 @@ COLUMN_ALIASES = {
     "special_note": ["特殊交易備註"],
     "serial": ["編號"],
     "elevator": ["電梯"],
+    "project": ["建案名稱"],
+    "cancel": ["解約情形"],
 }
 
 _ssl_ctx = None
@@ -533,6 +540,8 @@ def _to_record(row, g, county, category):
         "note": note,
         "special": int(any(k in note for k in SPECIAL_KEYWORDS)),
         "residential": int(any(btype.startswith(t) for t in RESIDENTIAL_TYPES)),
+        "project": sys.intern(norm_text(g(row, "project"))) if category == "預售屋" else "",
+        "cancelled": bool(norm_text(g(row, "cancel"))),
     }
 
 
@@ -683,7 +692,109 @@ def yearly(rows, codes) -> List[dict]:
             for (county, town, y), v in sorted(buckets.items())]
 
 
-def write_site_data(counties, towns, period, codes):
+_ROAD_RE = re.compile(r"^(.*?(?:路|街|大道)(?:[一二三四五六七八九十]段)?)")
+
+
+class PresaleProjects:
+    """從實價登錄「預售屋」整理各區的新建案：建案名稱、第一筆／最後一筆簽約、戶數、每坪單價中位數"""
+
+    def __init__(self):
+        self.acc = {}
+
+    def add(self, records):
+        seen = {}
+        for r in records:
+            if r["category"] != "預售屋" or not r.get("project") or r.get("cancelled"):
+                continue
+            seen[r["uid"] or id(r)] = r              # 同一筆編號只算一次（後面季度的更正為準）
+        for r in seen.values():
+            name = r["project"].replace("?", "").replace("\uFFFD", "").strip(" _-")
+            if not name:
+                continue
+            key = (r["county"], r["town"], name)
+            a = self.acc.get(key)
+            if a is None:
+                a = self.acc[key] = {"first": r["trade_date"], "last": r["trade_date"], "units": 0,
+                                     "prices": [], "types": defaultdict(int), "floors": 0, "roads": defaultdict(int)}
+            a["first"] = min(a["first"], r["trade_date"])
+            a["last"] = max(a["last"], r["trade_date"])
+            a["units"] += 1
+            if r["residential"] and not r["special"]:
+                a["prices"].append(float(r["unit_price_ping"]))
+            a["types"][r["building_type"]] += 1
+            a["floors"] = max(a["floors"], r["total_floors"] or 0)
+            addr = r["address"]
+            for pre in (r["county"], r["county"].replace("台", "臺"), r["town"]):
+                if addr.startswith(pre):
+                    addr = addr[len(pre):]
+            m = _ROAD_RE.match(addr)
+            if m:
+                a["roads"][m.group(1)] += 1
+
+    def rows(self, codes, window_start: str, min_units: int = 5) -> List[dict]:
+        out = []
+        for (county, town, name), a in self.acc.items():
+            if a["units"] < min_units:
+                continue
+            out.append({
+                "county": county, "town": town, "town_code": codes.get((county, town), {}).get("town_code", ""),
+                "name": name, "first": a["first"], "last": a["last"], "units": a["units"],
+                "price": round(statistics.median(a["prices"]), 1) if a["prices"] else None,
+                "type": max(a["types"], key=a["types"].get) if a["types"] else "",
+                "floors": a["floors"] or None,
+                "road": max(a["roads"], key=a["roads"].get) if a["roads"] else "",
+                # 第一筆簽約落在資料期間的頭一季 → 可能更早就開賣了
+                "before_window": a["first"] < window_start,
+            })
+        out.sort(key=lambda r: (r["county"], r["town"], r["first"]), reverse=False)
+        return out
+
+
+def write_presale(rows, codes):
+    """backend/presale.json：{"towns": {TOWNCODE: [...]}, "counties": {縣市: [...]}}，新的在前"""
+    towns, counties = defaultdict(list), defaultdict(list)
+    for r in sorted(rows, key=lambda r: r["first"], reverse=True):
+        item = {k: r[k] for k in ("name", "road", "first", "last", "units", "price", "type", "floors", "before_window")}
+        if r["town_code"]:
+            towns[r["town_code"]].append(item)
+        else:                                  # 新竹市、嘉義市不分區
+            counties[r["county"]].append(item)
+    BACKEND_PRESALE.write_text(json.dumps({"towns": towns, "counties": counties}, ensure_ascii=False,
+                                          separators=(",", ":")) + "\n", encoding="utf-8")
+
+
+def _quarter(d: date) -> str:
+    return f"{d.year}Q{(d.month - 1) // 3 + 1}"
+
+
+def quarterly(rows, first_quarter: str = "") -> Dict[tuple, List[list]]:
+    """各區、各縣市每一季的每坪中位數 → {(縣市, 區) 或 (縣市,): [[季, 中位數, 筆數], ...]}
+    first_quarter：最早那一季資料檔的申報季（例如 2021Q4）；更早成交的只有零星補登，不列入
+    頭尾不完整的季（實價登錄是成交後才申報，最新一季的筆數會偏少）會剪掉"""
+    buckets = defaultdict(list)
+    for cat, county, town, d, unit in rows:
+        if cat == "買賣" and _quarter(d) >= first_quarter:
+            q = _quarter(d)
+            buckets[(county, town, q)].append(unit)
+            buckets[(county, None, q)].append(unit)
+    series = defaultdict(list)
+    for (county, town, q), v in sorted(buckets.items(), key=lambda kv: kv[0][2]):
+        series[(county, town) if town else (county,)].append([q, round(statistics.median(v), 2), len(v)])
+    out = {}
+    for key, pts in series.items():
+        if len(pts) >= 3:
+            typical = statistics.median(p[2] for p in pts)
+            while pts and pts[0][2] < typical * 0.4:
+                pts = pts[1:]
+            while pts and pts[-1][2] < typical * 0.4:
+                pts = pts[:-1]
+        pts = [p for p in pts if p[2] >= MIN_QUARTER_SAMPLES]
+        if pts:
+            out[key] = pts
+    return out
+
+
+def write_site_data(counties, towns, period, codes, history=None):
     """寫回 backend/data.json，網站重新整理就會依新的均價上色"""
     c_map = {c["county_code"]: c for c in counties if c["county_code"]}
     t_map = {t["town_code"]: t for t in towns if t["town_code"]}
@@ -695,17 +806,30 @@ def write_site_data(counties, towns, period, codes):
                 if c == t["county"]:
                     t_map.setdefault(v["town_code"], t)
 
-    def entry(s):
-        if not s or s["price"] is None:
-            return {"price": None, "change": None, "count": s["count"] if s else 0}
-        return {"price": s["price"], "change": s["change"], "count": s["count"]}
+    history = history or {}
+
+    def entry(s, key=None):
+        e = ({"price": None, "change": None, "count": s["count"] if s else 0} if not s or s["price"] is None
+             else {"price": s["price"], "change": s["change"], "count": s["count"]})
+        if key and history.get(key):
+            e["history"] = history[key]
+        return e
+
+    def town_key(t):
+        if not t:
+            return None
+        # 新竹市、嘉義市不分區：實價登錄的區名就是市名
+        return (t["county"], t["town"]) if t["town"] != t["county"] else (t["county"],)
+
+    c_key = {c["county_code"]: (c["county"],) for c in counties if c["county_code"]}
 
     updated = f"實價登錄 {period}（成屋買賣中位數）"
     site = {
         "_說明": "由 price.py 自動產生：實價登錄成屋買賣、住宅類、排除特殊交易，各區每坪單價中位數（萬元/坪）。",
         "updated": updated,
-        "counties": {c: entry(c_map.get(c)) for c in sorted({v["county_code"] for v in codes.values()})},
-        "towns": {t: {**entry(t_map.get(t)), "updated": updated} for t in sorted(v["town_code"] for v in codes.values())},
+        "counties": {c: entry(c_map.get(c), c_key.get(c)) for c in sorted({v["county_code"] for v in codes.values()})},
+        "towns": {t: {**entry(t_map.get(t), town_key(t_map.get(t))), "updated": updated}
+                  for t in sorted(v["town_code"] for v in codes.values())},
     }
     BACKEND_DATA.write_text(json.dumps(site, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
@@ -772,10 +896,12 @@ def run(latest: int = DEFAULT_SEASONS, seasons: Optional[List[str]] = None,
     codes = load_town_codes()
 
     stats_rows, n_in, n_kept, n_dup, missing = [], 0, 0, 0, set()
+    presale = PresaleProjects()
     for letter, county in COUNTY_BY_LETTER.items():
         records = [r for z in zips for r in iter_zip(z, letters={letter})]
         if not records:
             continue
+        presale.add(records)
         kept, removed = dedupe(records)
         for r in kept:
             hit = codes.get((r["county"], r["town"]))
@@ -803,8 +929,22 @@ def run(latest: int = DEFAULT_SEASONS, seasons: Optional[List[str]] = None,
               ["county", "town", "town_code", "year", "count", "median", "mean"])
     print(f"  輸出到 {OUTPUT_DIR}")
 
+    fy, fq = season_order(zips[0].stem)
+    history = quarterly(stats_rows, f"{fy + 1911}Q{fq}" if fy else "")
+    q_rows = [{"county": k[0], "town": k[1] if len(k) == 2 else "（全縣市）",
+               "town_code": codes.get(k, {}).get("town_code", "") if len(k) == 2 else "",
+               "quarter": q, "median": m, "count": n} for k, pts in sorted(history.items()) for q, m, n in pts]
+    write_csv(OUTPUT_DIR / "quarterly_summary.csv", q_rows, ["county", "town", "town_code", "quarter", "median", "count"])
+
+    window_start = f"{fy + 1911:04d}-{(fq - 1) * 3 + 1:02d}-01" if fy else ""
+    p_rows = presale.rows(codes, window_start)
+    write_csv(OUTPUT_DIR / "presale_projects.csv", p_rows,
+              ["county", "town", "town_code", "name", "road", "first", "last", "units", "price", "type", "floors", "before_window"])
+    print(f"  預售屋建案 {len(p_rows):,} 個 → presale_projects.csv")
+
     if period and update_site:
-        write_site_data(counties, towns, period, codes)
+        write_site_data(counties, towns, period, codes, history)
+        write_presale(p_rows, codes)
         priced = sum(1 for t in towns if t["price"] is not None)
         print(f"④ 更新網站資料：期間 {period}，{priced} 個區有均價 → backend/data.json")
     print(f"完成，用時 {time.time() - t0:.0f} 秒。")

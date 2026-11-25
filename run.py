@@ -3,12 +3,15 @@
 在 VS Code 打開這個檔案，按右上角的 ▶（Run Python File），會問你要做什麼：
   1. 啟動網站       開伺服器 http://127.0.0.1:8000 並打開瀏覽器（改後端程式存檔會自動重新載入）
   2. 更新房價資料   下載實價登錄 → 去重 → 輸出 CSV → 更新網站資料（詳見 price.py）
+  3. 更新政策與建設 抓新聞 → 本機 Ollama 判讀 → 更新 backend/events.csv（詳見 events.py）
 第一次執行會自動安裝需要的套件（requirements.txt）。
 
 也可以在終端機直接指定：
   python run.py web               啟動網站
   python run.py price             更新房價資料（最近 20 季）
   python run.py price --latest 8  其他參數同 price.py
+  python run.py events            更新政策與建設（參數同 events.py，例如 --days 90）
+  python run.py events --backfill 回補 2020 年以後的地方政策（只需跑一次）
 """
 import importlib.util
 import os
@@ -58,6 +61,11 @@ def start_price(argv):
     price.main(argv)
 
 
+def start_events(argv):
+    import events
+    events.main(argv)
+
+
 def main():
     os.chdir(ROOT)                  # 不管從哪裡執行，都以專案資料夾為工作目錄
     sys.path.insert(0, str(ROOT))
@@ -65,15 +73,18 @@ def main():
 
     args = sys.argv[1:]
     choice = args[0] if args else ""
-    if choice not in ("web", "price"):
-        print("台灣房價地圖\n  1. 啟動網站\n  2. 更新房價資料（下載實價登錄最近 5 年）")
-        choice = {"1": "web", "2": "price"}.get(input("請輸入 1 或 2，直接按 Enter = 1：").strip() or "1")
+    if choice not in ("web", "price", "events"):
+        print("台灣房價地圖\n  1. 啟動網站\n  2. 更新房價資料（下載實價登錄最近 5 年）\n"
+              "  3. 更新政策與建設（新聞 + Ollama）")
+        choice = {"1": "web", "2": "price", "3": "events"}.get(input("請輸入 1、2 或 3，直接按 Enter = 1：").strip() or "1")
         if not choice:
             sys.exit("看不懂的選項，請重新執行。")
         args = [choice]
 
     if choice == "web":
         start_web()
+    elif choice == "events":
+        start_events(args[1:])
     else:
         start_price(args[1:])
 

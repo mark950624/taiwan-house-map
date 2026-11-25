@@ -44,19 +44,29 @@
 
 ## `GET /api/towns/{TOWNCODE}`
 
-點進某一區時呼叫，用來填右側四個框。查無資料時回 **404**，前端會顯示「尚無資料」。
+點進某一區時呼叫，用來填右側四個框。房價和政策建設都沒有時回 **404**，前端會顯示「尚無資料」。
 
 ```json
 {
   "code": "64000060",
   "price": 32.0,
   "change": 4.0,
-  "updated": "2026 Q3",
+  "updated": "實價登錄 2025-09-04 ~ 2026-09-03（成屋買賣中位數）",
+  "county_name": "高雄市",
+  "history": [["2021Q4", 26.8, 412], ["2022Q1", 27.5, 380]],
+  "county_history": [["2021Q4", 22.7, 3001], ["2022Q1", 23.1, 2890]],
   "policies": [
-    { "title": "政策名稱", "desc": "對此區的影響" }
+    { "title": "政策名稱", "kind": "政策", "date": "2024-09-20", "direction": "抑制",
+      "scope": "全國", "issuer": "中央銀行", "desc": "說明", "source": "https://…" }
+  ],
+  "presale": [
+    { "name": "建案名稱", "road": "鳳七路", "first": "2026-07-20", "last": "2026-08-10", "units": 15,
+      "price": 47.3, "type": "住宅大樓(11層含以上有電梯)", "floors": 14, "before_window": false }
   ],
   "projects": [
-    { "name": "建案或建設名稱", "desc": "預計完工時間等" }
+    { "name": "建設名稱", "type": "捷運", "direction": "利多", "scope": "本區", "desc": "說明",
+      "source": "https://…",
+      "milestones": [{ "label": "動工", "date": "2023-03", "status": "已完成" }] }
   ],
   "forecast": {
     "label": "看漲 +3%",
@@ -69,10 +79,29 @@
 
 | 框 | 用到的欄位 |
 | --- | --- |
-| 當前價格 | `price`、`change`、`updated`（另外會拿 overview 裡的縣市均價算「相對全市」） |
-| 適用政策 | `policies[]`：`title`、`desc` |
-| 相關建案 | `projects[]`：`name`、`desc` |
+| 當前價格 | `price`、`change`、`updated`；走勢圖用 `history`（本區每季中位數：季、萬元/坪、筆數）、`county_history`（虛線），並把 `policies`、`projects` 裡有日期的項目畫成節點 |
+| 適用政策 | `policies[]`：中央（`scope` = 全國）＋本縣市；來自 `backend/events.csv` |
+| 相關建案 | `projects[]`：公共建設，本區優先，再來是全縣市性的建設；`milestones` 畫成時間軸。`presale[]`：實價登錄預售屋整理出的新建案（`price.py` 產生 `backend/presale.json`），新的在前 |
 | 走勢預測 | `forecast.label`（標題列摘要）、`forecast.text`、`forecast.history`（實線）、`forecast.predict`（虛線，接在 history 後面） |
+
+`history` 由 `price.py` 產生（寫進 `backend/data.json`，同時輸出 `price_data/output/quarterly_summary.csv`）。
+
+---
+
+## `GET /api/projects`
+
+地圖上的建設標記用，網站一開啟就會讀一次。每個建設一筆：
+
+```json
+[
+  { "id": "J013", "name": "高雄捷運黃線", "type": "捷運", "direction": "利多",
+    "towns": ["64000120", "64000180"], "counties": [],
+    "milestones": [{ "label": "動工", "date": "2023-03", "status": "已完成" }] }
+]
+```
+
+- `towns`：經過的行政區代碼（依 `events.csv` 的「行政區」順序），標記畫在第一個區，線型建設（捷運、高鐵、鐵路、道路）會用虛線把這些區串起來
+- `counties`：只知道縣市、不知道哪一區的建設，標記畫在縣市中心
 
 ---
 
