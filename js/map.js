@@ -331,6 +331,7 @@
     [/橘線|岡山路竹/, "#f39c12"], [/萬大/, "#a3d34f"], [/汐東|汐止東湖/, "#9b7fe0"], [/基隆捷運/, "#2bb7c4"]];
   const DONE_RE = /通車|完工|啟用|營運|成圓|進駐|量產|入住|開放申請/;
   let PROJECTS = [];
+  const presaleFilter = { months: 12, kind: "all" };   // 新建案篩選：預設只看近 1 年開賣的
   let showProjects = true;
   const townByCode = new Map(towns.map(t => [t.properties.TOWNCODE, t]));
 
@@ -350,6 +351,10 @@
 
   // 有實際座標（project_coords.csv）的建設：圓章放在真正的位置，路線畫出實際走向
   // 沒有座標的：全台畫在第一個經過的區；縣市／區畫面在每個經過的區畫一個圓章（放在地名下方）
+  const inTown = (t, xy) => {
+    const g = t.geometry, polys = g.type === "Polygon" ? [g.coordinates] : g.coordinates;
+    return polys.some(([outer, ...holes]) => d3.polygonContains(outer, xy) && !holes.some(h => d3.polygonContains(h, xy)));
+  };
   function drawProjects() {
     const code = state.county && state.county.properties.COUNTYCODE;
     const curTown = state.mode === "town" && state.town;
@@ -371,6 +376,12 @@
         }
         const town = p.tf.find(t => t.properties.COUNTYCODE === code) || p.tf[0] || null;
         marks.push({ key: p.id, p, pt, town, exact: true, here: curTown && p.tf.includes(curTown) });
+        // 區畫面：建設會影響這一區、但本體在別區（例如台積電廠在隔壁區）→ 在這一區也放一個圓章，用細虛線指向本體
+        if (curTown && p.tf.includes(curTown) && !p.coords.flat().some(xy => inTown(curTown, xy))) {
+          const hp = tPt(curTown);
+          marks.push({ key: p.id + "|ref", p, pt: hp, town: curTown, here: true, ref: true });
+          lines.push({ key: p.id + "#ref", p, pts: [hp, pt], ref: true });
+        }
         return;
       }
       if (!code) {
@@ -396,7 +407,7 @@
     }));
 
     gProjects.selectAll("path.prj-line").data(lines, d => d.key).join("path")
-      .attr("class", "prj-line").attr("stroke", d => d.p.st.c)
+      .attr("class", d => d.ref ? "prj-line prj-ref" : "prj-line").attr("stroke", d => d.p.st.c)
       .attr("d", d => d3.line()(d.pts));
 
     const g = gProjects.selectAll("g.prj").data(marks, d => d.key).join(enter => {
@@ -876,16 +887,39 @@
           <li class="${m.status === "預計" ? "plan" : "done"}${START_RE.test(m.label) ? " start" : ""}"><i></i><em>${fmtDate(m.date) || "—"}</em>${esc(m.label)}</li>`).join("")}</ol>` : ""}
         ${srcLink(p.source)}`, nHere > 6 ? nHere : 6) : `<p class="acc-empty">這一區目前沒有整理到公共建設。</p>`;
     const shortType = s => (s || "").replace(/\(.*\)/, "");
-    const preHtml = pre.length ? itemList(pre, p => `
+    const preItem = p => `
         <div class="ev-head"><b>${esc(p.name)}</b>${p.price ? `<em class="ev-price">${p.price}<small> 萬/坪</small></em>` : ""}</div>
         <div class="ev-meta">${[esc(p.road || ""), esc(shortType(p.type)), p.floors ? `${p.floors} 樓` : ""].filter(Boolean).join("・")}</div>
-        <span>${p.before_window ? `${fmtDate(p.first.slice(0, 7))} 前已開賣` : `${fmtDate(p.first.slice(0, 7))} 開賣`}・已成交 ${p.units} 戶${p.last ? `・最近一筆 ${fmtDate(p.last.slice(0, 7))}` : ""}</span>`, 5)
-      : `<p class="acc-empty">實價登錄裡這一區近五年沒有預售屋建案。</p>`;
+        <span>${p.before_window ? `${fmtDate(p.first.slice(0, 7))} 前已開賣` : `${fmtDate(p.first.slice(0, 7))} 開賣`}・已成交 ${p.units} 戶${p.last ? `・最近一筆 ${fmtDate(p.last.slice(0, 7))}` : ""}</span>`;
+    const chips = (key, opts) => `<div class="pre-chips" data-key="${key}">${opts.map(([v, l]) =>
+      `<button type="button" class="pre-chip${String(presaleFilter[key]) === String(v) ? " on" : ""}" data-v="${v}">${l}</button>`).join("")}</div>`;
+    const filterHtml = pre.length ? `<div class="pre-filter">
+        ${chips("months", [[6, "近半年"], [12, "近 1 年"], [24, "近 2 年"], [0, "全部"]])}
+        ${chips("kind", [["all", "全部類型"], ["大樓", "大樓"], ["華廈", "華廈"], ["透天", "透天"]])}
+      </div><div id="preList"></div>` : `<p class="acc-empty">實價登錄裡這一區近五年沒有預售屋建案。</p>`;
     $("accProject").innerHTML = prj.length || pre.length ? `
       <h4 class="acc-sub">公共建設<small>捷運、園區、重劃區…</small></h4>${prjHtml}
-      <h4 class="acc-sub">新建案<small>實價登錄預售屋・依開賣時間新到舊</small></h4>${preHtml}`
+      <h4 class="acc-sub">新建案<small>實價登錄預售屋・依開賣時間新到舊</small></h4>${filterHtml}`
       : loading ? LOADING : failed ? FAILED
-      : emptyState("這裡會列出此區的重大建設與新建案，例如捷運新線、重劃區、社會住宅、科學園區，以及預售屋建案。");
+      : emptyState("這裡會列出此區的重大建設與新建案，例如捷運新線、重劃區、科學園區，以及預售屋建案。");
+    const renderPresale = () => {
+      const box = $("preList"); if (!box) return;
+      const { months, kind } = presaleFilter;
+      const cut = months ? new Date(Date.now() - months * 30.44 * 864e5).toISOString().slice(0, 7) : "";
+      const list = pre.filter(p => (!months || (!p.before_window && (p.first || "").slice(0, 7) >= cut))
+        && (kind === "all" || (p.type || "").includes(kind)));
+      box.innerHTML = list.length ? itemList(list, preItem, 5)
+        : `<p class="acc-empty">這個條件下沒有新建案${months ? "，可以把時間放寬看看" : ""}。</p>`;
+      $("accProjectSummary").textContent = [prj.length ? `建設 ${prj.length}` : "", pre.length ? `新建案 ${list.length}` : ""].filter(Boolean).join("・") || "尚無資料";
+    };
+    $("accProject").querySelectorAll(".pre-chips").forEach(g => g.addEventListener("click", e => {
+      const b = e.target.closest(".pre-chip"); if (!b) return;
+      e.stopPropagation();
+      presaleFilter[g.dataset.key] = g.dataset.key === "months" ? +b.dataset.v : b.dataset.v;
+      g.querySelectorAll(".pre-chip").forEach(x => x.classList.toggle("on", x === b));
+      renderPresale();
+    }));
+    renderPresale();
 
     // 4. 走勢預測
     const fc = info.forecast;
