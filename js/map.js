@@ -678,13 +678,13 @@
     if (state.mode !== "country" && state.county && state.county.properties.COUNTYCODE === code) return;
     lift(countyEl(code));
     showTooltip(e, d.properties.COUNTYNAME, d.properties.COUNTYENG, countyPrice(d),
-      state.mode === "country" ? "點擊查看各區" : "點擊切換到此縣市");
+      state.mode === "country" ? "點擊或滾輪放大查看各區" : "點擊切換到此縣市");
   }
   function onTownEnter(e, d) {
     if (isCurTown(d)) { unlift(); hideTooltip(); return; } // 目前這一區不浮起，避免擋住路線
     lift(townEl(d.properties.TOWNCODE));
     showTooltip(e, d.properties.TOWNNAME, d.properties.TOWNENG, townPrice(d),
-      state.mode === "town" ? "點擊切換到此區" : "點擊放大此區");
+      state.mode === "town" ? "點擊切換到此區" : "點擊或滾輪放大進入此區");
   }
   function onLeave() { unlift(); hideTooltip(); }
 
@@ -694,7 +694,12 @@
     if (state.mode === "country" || !state.view) return;
     viewport.interrupt("fly");
     const base = baseViewK(), k0 = state.k;
-    const k1 = Math.max(base * 0.8, Math.min(base * (state.mode === "town" ? 6 : 12), k0 * factor));
+    const kMin = base * 0.8, kMax = base * (state.mode === "town" ? 6 : ZOOM_ENTER_K);
+    const k1 = Math.max(kMin, Math.min(kMax, k0 * factor));
+    // 已經頂到上下限還繼續滾 → 累積「推力」，給滾輪切換層級用
+    if (factor > 1 && k0 * factor > kMax) overflow = Math.max(0, overflow) + Math.log(k0 * factor / Math.max(k0, kMax));
+    else if (factor < 1 && k0 * factor < kMin) overflow = Math.min(0, overflow) + Math.log(k0 * factor / Math.min(k0, kMin));
+    else overflow = 0;
     const [acx, acy] = areaCenter(), [cx, cy] = state.view;
     const mx = (px - (acx - cx * k0)) / k0, my = (py - (acy - cy * k0)) / k0; // 游標下的地圖座標
     applyView([mx + (acx - px) / k1, my + (acy - py) / k1, minSide() / k1]);
@@ -710,11 +715,46 @@
   let relayoutTimer;
   function relayoutSoon() { clearTimeout(relayoutTimer); relayoutTimer = setTimeout(layoutStationLabels, 140); }
 
+  // ---------------- 滾輪切換層級：放大到底進入游標下的縣市／區，縮小到底回上一層 ----------------
+  const ZOOM_ENTER_K = 3.2;          // 縣市畫面放大到原本的幾倍，再往前滾就進入游標下的區
+  const PUSH = Math.log(1.35);       // 頂到上下限後還要再滾多少才切換（避免不小心切走）
+  let overflow = 0, wheelLockUntil = 0, wheelPush = 0;
+  const hitUnder = (x, y) => {
+    for (const el of document.elementsFromPoint(x, y)) {
+      const d = el.__data__;
+      if (el.closest && el.closest("#detail, .trend-modal")) return null;
+      if (d && d.properties && (d.properties.TOWNCODE || d.properties.COUNTYCODE) && el.closest("svg")) return d;
+    }
+    return null;
+  };
+  async function wheelSwitch(dir, x, y) {
+    wheelLockUntil = Date.now() + 900; overflow = 0; wheelPush = 0;
+    hideTooltip(); unlift();
+    if (dir < 0) { goUp(); return; }
+    const d = hitUnder(x, y);
+    if (!d) return;
+    if (d.properties.TOWNCODE) { if (!isCurTown(d)) await selectTown(d); }
+    else if (!state.county || state.county.properties.COUNTYCODE !== d.properties.COUNTYCODE) await enterCounty(d);
+  }
+
   svg.node().addEventListener("wheel", e => {
-    if (state.mode === "country") return;
     e.preventDefault();
+    // 剛切換完：持續在滾的都吃掉，要停一下再滾才會繼續縮放（一次滾動只換一層）
+    if (Date.now() < wheelLockUntil) { wheelLockUntil = Math.max(wheelLockUntil, Date.now() + 350); return; }
+    const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0018));
+    if (state.mode === "country") {                     // 全台畫面不能手動縮放：往前滾一段就進入縣市
+      if (factor > 1) { wheelPush += Math.log(factor); if (wheelPush > PUSH) wheelSwitch(1, e.clientX, e.clientY); }
+      else wheelPush = 0;
+      return;
+    }
     const r = stageRect();
-    zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0018)));
+    zoomAt(e.clientX - r.left, e.clientY - r.top, factor);
+    if (overflow > PUSH) {
+      // 區畫面已放到最大：游標停在別區才切過去，停在本區就不動
+      const d = hitUnder(e.clientX, e.clientY);
+      if (state.mode === "county" || (d && d.properties.TOWNCODE && !isCurTown(d))) wheelSwitch(1, e.clientX, e.clientY);
+      else overflow = 0;
+    } else if (overflow < -PUSH) wheelSwitch(-1, e.clientX, e.clientY);
   }, { passive: false });
 
   const pointers = new Map();
