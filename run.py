@@ -29,7 +29,7 @@ PORT = int(os.getenv("PORT", "8000"))
 
 def ensure_packages():
     """缺少套件時，自動用目前這個 Python 安裝 requirements.txt"""
-    missing = [m for m in ("fastapi", "uvicorn", "truststore") if importlib.util.find_spec(m) is None]
+    missing = [m for m in ("fastapi", "uvicorn", "truststore", "numpy") if importlib.util.find_spec(m) is None]
     if missing:
         print(f"第一次執行，正在安裝套件：{', '.join(missing)} …")
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")])
@@ -63,7 +63,12 @@ def start_price(argv):
 
 def start_events(argv):
     from pipeline import events
+    import config
+    from backend.ledger import record
+    before = config.EVENTS_CSV.read_bytes() if config.EVENTS_CSV.exists() else None
     events.main(argv)
+    if config.EVENTS_CSV.exists() and config.EVENTS_CSV.read_bytes() != before:
+        record()
 
 
 def main():

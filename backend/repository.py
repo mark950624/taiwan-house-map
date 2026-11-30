@@ -17,16 +17,26 @@ import config
 DATA_FILE = config.PRICE_JSON
 
 
-@lru_cache(maxsize=1)
 def _load_data() -> dict:
+    return _read_price_version(DATA_FILE.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=1)
+def _read_price_version(stamp) -> dict:
     with DATA_FILE.open(encoding="utf-8") as f:
         return json.load(f)
 
 
 def get_overview() -> dict:
     """回傳各縣市、各區的每坪均價與漲跌（只要地圖上色需要的欄位）"""
+    from .ledger import history
+    from .ridge import report
     data = _load_data()
     return {
+        "ridge": report()[0],
+        "coverage_changes": data.get("coverage_changes"),
+        "quarterly": {code: t["history"] for code, t in data.get("towns", {}).items() if t.get("history")},
+        "tracking": history(),
         "counties": data.get("counties", {}),
         "towns": {
             code: {"price": t.get("price"), "change": t.get("change"), "count": t.get("count")}
@@ -56,6 +66,15 @@ def get_town_detail(town_code: str) -> Optional[dict]:
     presale = _town_presale(town_code)
     if presale:
         detail["presale"] = presale
+    from .analysis import forecast, comparable_towns
+    if names:
+        detail["peers"] = comparable_towns(town_code, names, detail, _load_data()["towns"], _town_names())
+    _events()
+    detail['forecast'] = forecast(town_code, detail, DATA_FILE.stat().st_mtime_ns, _events_cache['mtime'])
+    from .ledger import history
+    detail['tracking'] = history(town_code)
+    from .ridge import report
+    detail['ridge'] = report()[1].get(town_code)
     return detail
 
 

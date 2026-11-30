@@ -48,6 +48,41 @@
   };
   let countyPriceScale = null, townPriceScale = null;
   function setPriceData(data) {
+    const track = data?.tracking;
+    const end = (data?.updated || "").match(/\d{4}-\d{2}-\d{2}/g)?.pop();
+    const summary = document.querySelector("#trackingSummary summary");
+    summary.textContent = end ? "資料至 " + end + " · 模型評比" : "預估時效";
+    document.getElementById("trackingCounts").textContent = track?.published
+      ? `本機發布 ${track.published}。目標季度已結束 ${track.past} 區、本季 ${track.current} 區、未來季度 ${track.future} 區。`
+      : "目前沒有發布紀錄。";
+    const changes = data?.coverage_changes;
+    if (changes) {
+      const byCode = new Map(towns.map(t=>[t.properties.TOWNCODE,t.properties.COUNTYNAME+t.properties.TOWNNAME]));
+      const update = document.createElement("details");
+      const heading = document.createElement("summary");
+      heading.textContent = "本次資料涵蓋變化";
+      update.append(heading);
+      const text = document.createElement("p");
+      text.textContent = `新增季度：${changes.new_quarters.join("、") || "無"}；首次有季度價格：${changes.first_towns.map(c=>byCode.get(c)||c).join("、") || "無"}。新增 ${changes.added.length} 組行政區季度、移除 ${changes.removed.length} 組。`;
+      update.append(text);
+      if (track?.settlement_updates?.length) {
+        const settled = document.createElement("p");
+        settled.textContent = "本次首次對帳：" + track.settlement_updates.map(s=>(byCode.get(s.town)||s.town)+" "+s.target+"（"+s.versions+" 筆發布）").join("、");
+        update.append(settled);
+      }
+      $("trackingCounts").append(update);
+    }
+    const ridge = data?.ridge;
+    const box = document.getElementById("ridgeReport");
+    box.innerHTML = "";
+    if (ridge?.scores) {
+      const row = (title,s) => s ? `<tr><th>${esc(title)}</th><td>${s.n}</td><td>${s.carry.toFixed(2)}</td><td>${s.event.toFixed(2)}</td><td>${s.ridge.toFixed(2)}</td></tr>` : "";
+      box.innerHTML = `<h4>跨區模型驗證</h4><p>用截至 ${esc(ridge.train_end)} 的 ${ridge.train_n} 筆行政區季度樣本訓練 Ridge。保留最後四個完整季度作檢驗，三種方法使用相同案例。</p>
+        <table><caption>平均絕對誤差（萬元／坪，越低越好）</caption><thead><tr><th>目標季</th><th>筆數</th><th>上季</th><th>事件</th><th>Ridge</th></tr></thead><tbody>
+        ${ridge.quarters.map(q=>row(q.target,q.scores)).join("")}${row("合計",ridge.scores)}</tbody></table>
+        <p>涵蓋 ${ridge.areas} 個行政區；逐筆等權。資料採目前版本，歷史登錄修訂可能影響結果。</p>`;
+    }
+    if (data?.quarterly) configureQuarters(data.quarterly, end);
     PRICE.counties = (data && data.counties) || {};
     PRICE.towns = (data && data.towns) || {};
     const cv = Object.values(PRICE.counties).filter(d => d && d.price != null);
@@ -83,6 +118,7 @@
   const gTownTop = viewport.append("g");
   const gTransit = viewport.append("g").attr("class", "transit");
   const gCountyHit = viewport.append("g");
+  const quarterLayer = viewport.append("g").attr("class","quarter-towns");
   const gTownHit = viewport.append("g");
   const gCountyLabel = viewport.append("g");
   const gTownLabel = viewport.append("g");
@@ -183,11 +219,13 @@
   const townView = t => fitView(t, townArea(), 1200, 1.0);
   const countyView = c => fitView(c, countyArea(), 100, 1.0);
   const baseViewK = () => minSide() / (state.mode === "town" ? townView(state.town) : state.mode === "county" ? countyView(state.county) : countryView())[2];
-  function applyView(v) {
+  function applyView(v, updateSymbols = true) {
     const k = minSide() / v[2];
     const [acx, acy] = areaCenter();
     state.view = v; state.k = k;
-    viewport.attr("transform", `translate(${acx - v[0] * k},${acy - v[1] * k}) scale(${k})`);
+    viewport.style("transform", `translate(${acx - v[0] * k}px, ${acy - v[1] * k}px) scale(${k})`);
+    if (!updateSymbols) return;
+    if (partialQuarter(mapQuarter)) defs.selectAll("pattern.quarter-stripe").attr("patternTransform",`scale(${1/k})`);
     svg.style("--lift", (6 / k).toFixed(4));
     gCountyLabel.selectAll("text").attr("font-size", 12 / k).style("stroke-width", 3 / k);
     layoutTownLabels(k);
@@ -312,12 +350,14 @@
       .attr("x", d => projection(d.xy)[0] + 8 / k).attr("y", d => projection(d.xy)[1]);
   }
   function flyTo(target, duration) {
-    const from = state.view || target;
-    const interp = d3.interpolateZoom(from, target);
-    const dur = duration ?? Math.max(650, Math.min(1300, interp.duration * 0.9));
-    return viewport.transition("fly").duration(dur).ease(d3.easeCubicInOut)
-      .tween("view", () => t => applyView(interp(t)))
-      .end().catch(() => {});
+    viewport.interrupt("fly");
+    const dur = duration ?? 480;
+    viewport.style("transition", `transform ${dur}ms cubic-bezier(.25,.65,.25,1)`);
+    applyView(target, false);
+    return viewport.transition("fly").duration(dur).end().then(() => {
+      viewport.style("transition", null);
+      applyView(target);
+    }).catch(() => {});
   }
 
   // ---------------- 建設標記：每案一個圓章，線型建設把經過的區串起來 ----------------
@@ -332,11 +372,18 @@
   const DONE_RE = /通車|完工|啟用|營運|成圓|進駐|量產|入住|開放申請/;
   let PROJECTS = [];
   const presaleFilter = { months: 12, kind: "all" };   // 新建案篩選：預設只看近 1 年開賣的
-  let showProjects = true;
+  const activeLayers = new Set(["建設", "地標", "工廠"]);
+  let selectedProject = null;
+  function projectLayer(p) {
+    const name = [p.name, ...p.milestones.map(m => m.label)].join(" ");
+    if (p.type === "工廠" || /工廠|設廠|新廠|封裝廠|封測.*廠|晶圓.{0,3}廠|廠房/.test(name)) return "工廠";
+    if (p.type === "地標" || /總部|百貨|商場|巨蛋|會展中心/.test(name)) return "地標";
+    return "建設";
+  }
   const townByCode = new Map(towns.map(t => [t.properties.TOWNCODE, t]));
 
   function setProjects(list) {
-    PROJECTS = (list || []).filter(p => !p.done).map(p => {   // 已蓋完（通車／完工）的不畫在地圖上
+    PROJECTS = (list || []).filter(p => !p.done || projectLayer(p) !== "建設").map(p => {   // 已蓋完（通車／完工）的不畫在地圖上
       let st = PRJ_TYPE[p.type] || { c: "#9aa8b6", g: (p.type || "建").slice(0, 1) };
       const lc = LINE_COLORS.find(([re]) => re.test(p.name));   // 捷運用路線本身的顏色（黃線就畫黃色）
       if (lc && LINE_TYPES.has(p.type)) st = { ...st, c: lc[1] };
@@ -344,7 +391,10 @@
       const cf = p.counties.map(c => countyByCode.get(c)).filter(Boolean);
       const countyCodes = new Set([...tf.map(t => t.properties.COUNTYCODE), ...cf.map(c => c.properties.COUNTYCODE)]);
       const coords = (p.coords || []).filter(seg => seg.length);
-      return { ...p, st, tf, cf, countyCodes, coords, done: false };
+      const layer = projectLayer(p);
+      if (layer === "工廠") st = { c: "#ce9aed", g: "廠" };
+      if (layer === "地標") st = { c: "#f4bd70", g: "標" };
+      return { ...p, st, tf, cf, countyCodes, coords, layer };
     }).filter(p => p.tf.length || p.cf.length);
     drawProjects();
   }
@@ -356,7 +406,7 @@
     const curTown = state.mode === "town" && state.town;
     const tPt = t => projection(labelPoint(t, "t" + t.properties.TOWNCODE));
     const cPt = c => projection(labelPoint(c, "c" + c.properties.COUNTYCODE));
-    const vis = !showProjects || !code ? [] : PROJECTS.filter(p => p.countyCodes.has(code));   // 全台畫面不畫，點進縣市才顯示
+    const vis = PROJECTS.filter(p => activeLayers.has(p.layer) && (code ? p.countyCodes.has(code) : p.layer !== "建設"));   // 全台畫面不畫，點進縣市才顯示
     const marks = [], lines = [];
     const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
     vis.forEach(p => {
@@ -413,6 +463,9 @@
       .on("pointermove", moveTooltip)
       .on("pointerleave", e => { hideTooltip(); d3.select(e.currentTarget).classed("hot", false); })
       .on("click", (e, d) => { e.stopPropagation(); hideTooltip(); goToProject(d.p, d.town); });
+    g.attr("role","button").attr("tabindex",0)
+      .attr("aria-label", d => d.p.name + "・" + (d.exact ? "設施代表位置" : "行政區示意位置"))
+      .on("keydown",(e,d) => { if (["Enter"," "].includes(e.key)) { e.preventDefault(); goToProject(d.p,d.town); } });
     g.select("text").text(d => d.p.st.g);
     stage.classList.toggle("prj-country", !code);
     scaleProjects(state.k);
@@ -431,7 +484,7 @@
       : d.cf.map(c => c.properties.COUNTYNAME).join("、") + "整體";
     tooltip.innerHTML = `
       <div class="t-name">${esc(d.name)}</div>
-      <div class="t-eng"><span class="t-dot" style="background:${d.st.c}"></span>${esc(d.type || "建設")}・${esc(where)}</div>
+      <div class="t-eng"><span class="t-dot" style="background:${d.st.c}"></span>${esc(d.layer)}・${esc(where)}・${d.coords.length ? "設施代表位置" : "行政區示意位置"}</div>
       ${lastDone ? `<div class="t-row"><span>${esc(lastDone.label)}</span><b>${fmtDate(lastDone.date)}</b></div>` : ""}
       ${next ? `<div class="t-row"><span>${esc(next.label)}（預計）</span><b>${fmtDate(next.date)}</b></div>` : ""}
       <div class="t-tip">${d.tf.length ? "點擊查看所在行政區的建案" : "整個縣市的建設，點這個縣市的任一區都看得到"}</div>`;
@@ -454,8 +507,15 @@
     }
     const county = countyByCode.get(town.properties.COUNTYCODE);
     if (state.county !== county) await enterCounty(county);
+    selectedProject = { town: town.properties.TOWNCODE, name: d.name };
     await selectTown(town);
-    const acc = detail.querySelectorAll(".acc")[2];
+    if (state.town !== town) return;
+    const eventSelect = document.querySelector("#accEvent select");
+    if (eventSelect) {
+      const option = [...eventSelect.options].find(o => o.text.includes(d.name + "・"));
+      if (option) { eventSelect.value = option.value; eventSelect.dispatchEvent(new Event("change")); }
+    }
+    const acc = document.getElementById(d.layer === "建設" ? "accProject" : "accEvent").closest(".acc");
     if (acc && !acc.classList.contains("expanded")) acc.querySelector(".acc-head").click();
   }
 
@@ -490,6 +550,109 @@
         const p = projection(labelPoint(d, "c" + d.properties.COUNTYCODE));
         d3.select(this).attr("x", p[0]).attr("y", p[1]);
       });
+  }
+
+  const quarterly = new Map();
+  let mapQuarter = "", cutoffDate = "", quarterScale = null;
+  function configureQuarters(histories, end) {
+    cutoffDate = end || "";
+    for (const [code, history] of Object.entries(histories)) {
+      for (const [q,price,count] of history) {
+        if (!quarterly.has(q)) quarterly.set(q,new Map());
+        quarterly.get(q).set(code,{price,count});
+      }
+    }
+    const picker = $("mapPeriod");
+    for (const q of [...quarterly.keys()].sort().reverse()) picker.add(new Option(q.replace("Q"," Q"),q));
+    picker.disabled = !quarterly.size;
+    picker.onchange = () => {
+      mapQuarter = picker.value;
+      const values = [...(quarterly.get(mapQuarter)?.values() || [])].map(v=>v.price);
+      quarterScale = values.length ? makeScale(values) : null;
+      hideTooltip();
+      updateQuarterMap();
+      renderLegend();
+      if (state.town) {
+        const code = state.town.properties.TOWNCODE;
+        renderComparison(code,townDetailCache.get(code));
+      }
+    };
+  }
+  function partialQuarter(q) {
+    if (!cutoffDate || !q) return false;
+    const y = +q.slice(0,4), m = +q.slice(-1)*3;
+    return cutoffDate < new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);
+  }
+  function quarterFill(d) {
+    const row = quarterly.get(mapQuarter)?.get(d.properties.TOWNCODE);
+    if (!row || !quarterScale) return NO_DATA;
+    if (!partialQuarter(mapQuarter)) return quarterScale(row.price);
+    const lo = quarterScale.domain()[0], hi = quarterScale.domain()[1];
+    const step = Math.round(31*(row.price-lo)/(hi-lo));
+    return `url(#quarter-stripe-${step})`;
+  }
+  function updateQuarterMap() {
+    const active = quarterly.get(mapQuarter);
+    const coverage = $("quarterCoverage");
+    coverage.hidden = !active;
+    if (active) {
+      const partial = partialQuarter(mapQuarter);
+      coverage.textContent = `${mapQuarter} · ${active.size}／${towns.length} 區有成交價 · 灰色缺資料${partial ? " · 斜線為部分季度，截至 "+cutoffDate : ""}`;
+      if (partial) {
+        const [lo,hi] = quarterScale.domain();
+        const patterns = defs.selectAll("pattern.quarter-stripe").data(d3.range(32)).join(enter => {
+          const p = enter.append("pattern").attr("class","quarter-stripe").attr("width",5).attr("height",5)
+            .attr("patternUnits","userSpaceOnUse").attr("id",i=>"quarter-stripe-"+i);
+          p.append("rect").attr("width",5).attr("height",5);
+          p.append("path").attr("d","M-1 1l2 -2M0 5l5 -5M4 6l2 -2").attr("stroke","#0b1826").attr("opacity",.45).attr("stroke-width",1);
+          return p;
+        });
+        patterns.select("rect").attr("fill",i=>quarterScale(lo+(hi-lo)*i/31));
+        patterns.attr("patternTransform",`scale(${1/(state.k || 1)})`);
+      }
+    }
+    const nationwide = active && state.mode === "country";
+    quarterLayer.selectAll("path").data(nationwide ? towns : [],d=>d.properties.TOWNCODE).join("path")
+      .attr("d",path).attr("fill",quarterFill)
+      .on("pointerenter",(e,d)=>showTooltip(e,d.properties.COUNTYNAME+d.properties.TOWNNAME,"",active.get(d.properties.TOWNCODE),"點擊查看行政區"))
+      .on("pointermove",moveTooltip).on("pointerleave",hideTooltip)
+      .on("click",async(e,d)=>{e.stopPropagation();const c=countyByCode.get(d.properties.COUNTYCODE);await enterCounty(c);if(state.county===c) await selectTown(d);});
+    gTownTop.selectAll("path").attr("fill",d=>active ? quarterFill(d) : townFill.get(d.properties.TOWNCODE));
+  }
+
+  function renderComparison(code, info) {
+    const box = $("quarterCompare");
+    if (!info) { box.replaceChildren(); return; }
+    const records = info.tracking || [];
+    const latest = [...quarterly.keys()].sort().at(-1);
+    const defaultYear = Number((mapQuarter || latest || "").slice(0,4));
+    const years = [...new Set([...quarterly.keys(),...records.map(r=>r.target)].map(q=>+q.slice(0,4)))].sort((a,b)=>b-a);
+    box.innerHTML = "";
+    if (!years.length) return;
+    const picker = document.createElement("select");
+    picker.setAttribute("aria-label","實際與預估對照年份");
+    years.forEach(y=>picker.add(new Option(String(y),String(y))));
+    picker.value = String(defaultYear || years[0]);
+    const head = document.createElement("h4");
+    head.textContent = "季度實際與預估 ";
+    head.append(picker); box.append(head);
+    const body = document.createElement("div"); box.append(body);
+    const draw = () => {
+      const rows = [1,2,3,4].map(season=>{
+        const q = picker.value+"Q"+season, actual = quarterly.get(q)?.get(code);
+        const versions = records.filter(r=>r.target===q);
+        const entries = versions.length ? versions.map(r=>`<div>${r.estimate.toFixed(2)} ／ ${r.ridge?.toFixed(2) ?? "—"}<small>${esc(r.published)}・${esc(r.timing)}留存</small></div>`).join("") : "未留存";
+        const counts = info.quarter_counts?.[q];
+        let reason = "";
+        if (!actual && counts) {
+          reason = counts[1] < 3 ? "符合條件未滿 3 筆" : "未通過季度期間或首尾完整性篩選";
+        }
+        const diagnostics = counts ? `<small>解析買賣 ${counts[0]} 筆，去重篩選後 ${counts[1]} 筆。${reason}</small>` : "";
+        return `<tr${q===mapQuarter?' class="event-quarter"':''}><th>Q${season}</th><td>${actual ? actual.price.toFixed(2) : "缺資料"}${actual && partialQuarter(q) ? "<small>部分季度</small>" : ""}${diagnostics}</td><td>${actual?.count ?? "—"}</td><td>${entries}</td></tr>`;
+      });
+      body.innerHTML = `<table><caption>每坪萬元・預估以發布紀錄為準</caption><thead><tr><th>季度</th><th>實際中位數</th><th>成交筆數</th><th>事件 ／ Ridge</th></tr></thead><tbody>${rows.join("")}</tbody></table>${info.quarter_counts ? "" : "<small>此版本未保存各季篩選筆數，缺資料的原因無法確認。</small>"}`;
+    };
+    picker.onchange=draw; draw();
   }
 
   function introAnimation() {
@@ -660,7 +823,7 @@
     tooltip.innerHTML = `
       <div class="t-name">${name}</div>
       <div class="t-eng">${eng}</div>
-      <div class="t-row"><span>每坪均價</span><b>${fmtPrice(p)}${p && p.price != null ? " 萬" : ""}</b></div>
+      <div class="t-row"><span>${mapQuarter ? esc(mapQuarter)+" 每坪中位數" : "每坪均價"}</span><b>${fmtPrice(p)}${p && p.price != null ? " 萬" : ""}</b></div>
       ${tip ? `<div class="t-tip">${tip}</div>` : ""}`;
     tooltip.classList.add("show");
     moveTooltip(e);
@@ -676,6 +839,7 @@
   function onCountyEnter(e, d) {
     const code = d.properties.COUNTYCODE;
     if (state.mode !== "country" && state.county && state.county.properties.COUNTYCODE === code) return;
+    if (mapQuarter) { hideTooltip(); return; }
     lift(countyEl(code));
     showTooltip(e, d.properties.COUNTYNAME, d.properties.COUNTYENG, countyPrice(d),
       state.mode === "country" ? "點擊或滾輪放大查看各區" : "點擊切換到此縣市");
@@ -683,16 +847,17 @@
   function onTownEnter(e, d) {
     if (isCurTown(d)) { unlift(); hideTooltip(); return; } // 目前這一區不浮起，避免擋住路線
     lift(townEl(d.properties.TOWNCODE));
-    showTooltip(e, d.properties.TOWNNAME, d.properties.TOWNENG, townPrice(d),
+    showTooltip(e, d.properties.TOWNNAME, d.properties.TOWNENG, mapQuarter ? quarterly.get(mapQuarter)?.get(d.properties.TOWNCODE) : townPrice(d),
       state.mode === "town" ? "點擊切換到此區" : "點擊或滾輪放大進入此區");
   }
   function onLeave() { unlift(); hideTooltip(); }
 
   // ---------------- 手動縮放與平移 ----------------
   const stageRect = () => stage.getBoundingClientRect();
-  function zoomAt(px, py, factor) {
+  function zoomAt(px, py, factor, smooth = false) {
     if (state.mode === "country" || !state.view) return;
     viewport.interrupt("fly");
+    viewport.style("transition", smooth ? "transform 115ms ease-out" : null);
     const base = baseViewK(), k0 = state.k;
     const kMin = base * 0.8, kMax = base * (state.mode === "town" ? 6 : ZOOM_ENTER_K);
     const k1 = Math.max(kMin, Math.min(kMax, k0 * factor));
@@ -702,18 +867,25 @@
     else overflow = 0;
     const [acx, acy] = areaCenter(), [cx, cy] = state.view;
     const mx = (px - (acx - cx * k0)) / k0, my = (py - (acy - cy * k0)) / k0; // 游標下的地圖座標
-    applyView([mx + (acx - px) / k1, my + (acy - py) / k1, minSide() / k1]);
+    applyView([mx + (acx - px) / k1, my + (acy - py) / k1, minSide() / k1], !smooth);
     relayoutSoon();
   }
   function panBy(dx, dy) {
     if (state.mode === "country" || !state.view) return;
     viewport.interrupt("fly");
+    viewport.style("transition", null);
     const [cx, cy, w] = state.view;
     applyView([cx - dx / state.k, cy - dy / state.k, w]);
     relayoutSoon();
   }
   let relayoutTimer;
-  function relayoutSoon() { clearTimeout(relayoutTimer); relayoutTimer = setTimeout(layoutStationLabels, 140); }
+  function relayoutSoon() { clearTimeout(relayoutTimer); relayoutTimer = setTimeout(() => {
+    if (state.view && !viewport.node().__transition) {
+      viewport.style("transition", null);
+      applyView(state.view);
+      layoutStationLabels();
+    }
+  }, 150); }
 
   // ---------------- 滾輪切換層級：放大到底進入游標下的縣市／區，縮小到底回上一層 ----------------
   const ZOOM_ENTER_K = 3.2;          // 縣市畫面放大到原本的幾倍，再往前滾就進入游標下的區
@@ -728,11 +900,13 @@
     return null;
   };
   async function wheelSwitch(dir, x, y) {
-    wheelLockUntil = Date.now() + 900; overflow = 0; wheelPush = 0;
+    overflow = 0; wheelPush = 0;
     hideTooltip(); unlift();
-    if (dir < 0) { goUp(); return; }
+    if (dir < 0) { wheelLockUntil = Date.now() + 580; goUp(); return; }
     const d = hitUnder(x, y);
-    if (!d) return;
+    if (!d || isCurTown(d) || d === state.county) return;
+    wheelLockUntil = Date.now() + 580;
+    if (d.properties.TOWNCODE && state.mode === "country") { await enterCounty(countyByCode.get(d.properties.COUNTYCODE)); return; }
     if (d.properties.TOWNCODE) { if (!isCurTown(d)) await selectTown(d); }
     else if (!state.county || state.county.properties.COUNTYCODE !== d.properties.COUNTYCODE) await enterCounty(d);
   }
@@ -740,7 +914,7 @@
   svg.node().addEventListener("wheel", e => {
     e.preventDefault();
     // 剛切換完：持續在滾的都吃掉，要停一下再滾才會繼續縮放（一次滾動只換一層）
-    if (Date.now() < wheelLockUntil) { wheelLockUntil = Math.max(wheelLockUntil, Date.now() + 350); return; }
+    if (Date.now() < wheelLockUntil) { return; }
     const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0018));
     if (state.mode === "country") {                     // 全台畫面不能手動縮放：往前滾一段就進入縣市
       if (factor > 1) { wheelPush += Math.log(factor); if (wheelPush > PUSH) wheelSwitch(1, e.clientX, e.clientY); }
@@ -748,7 +922,7 @@
       return;
     }
     const r = stageRect();
-    zoomAt(e.clientX - r.left, e.clientY - r.top, factor);
+    zoomAt(e.clientX - r.left, e.clientY - r.top, factor, true);
     if (overflow > PUSH) {
       // 區畫面已放到最大：游標停在別區才切過去，停在本區就不動
       const d = hitUnder(e.clientX, e.clientY);
@@ -863,6 +1037,7 @@
   function fillDetail(extra, loading, failed) {
     const t = state.town.properties, c = state.county.properties;
     const info = Object.assign({}, PRICE.towns[t.TOWNCODE] || {}, extra || {});
+    renderComparison(t.TOWNCODE,extra);
     const cInfo = PRICE.counties[c.COUNTYCODE] || {};
     detail.style.setProperty("--detail-w", detailWidth() + "px");
 
@@ -954,11 +1129,81 @@
     // 4. 走勢預測
     const fc = info.forecast;
     $("accForecastSummary").textContent = fc && fc.label ? fc.label : loading ? "讀取中…" : "尚無資料";
-    $("accForecast").innerHTML = fc
-      ? `${fc.text ? `<p class="acc-text">${esc(fc.text)}</p>` : ""}${fc.history ? sparkline(fc.history, fc.predict || []) : ""}`
-      : loading ? LOADING : failed ? FAILED
-      : emptyState("這裡會顯示依歷史價格、建設與政策推估的未來房價走勢。");
+    const forecastBox = $("accForecast");
+    forecastBox.innerHTML = fc
+      ? `<p><strong>資料截至 ${esc(fc.cutoff || "")} → 預估 ${esc(fc.target || "")}</strong></p>
+         ${sparkline(fc.history, fc.predict || [])}<p>實線為歷史成交價，虛線為下一季預估。</p>
+         <p>${esc(fc.text || "")}</p>`
+      : loading ? LOADING : failed ? FAILED : emptyState("可用的季度成交資料不足以回測下一季房價。");
+    if (fc?.mae?.length === 3) {
+      forecastBox.insertAdjacentHTML("beforeend", `<h4>哪種方法預估得更準？</h4><table>
+        <caption>同一行政區、相同 ${fc.tested} 個季度的平均絕對誤差</caption>
+        <thead><tr><th>方法</th><th>萬元／坪，越低越好</th></tr></thead><tbody>
+        ${["沿用上一季價格","近期價格趨勢","價格趨勢＋地方事件"].map((m,i)=>`<tr><td>${m}</td><td>${fc.mae[i].toFixed(2)}</td></tr>`).join("")}
+        </tbody></table><p>其中 ${fc.adjusted} 季採用事件調整，其餘季度沿用趨勢估計。</p>`);
+    }
+    if (fc?.trend_estimate != null) {
+      const estimateText = fc.event_basis.length ? fc.predict[0].toFixed(2) + " 萬／坪" : "案例不足，本次採用趨勢";
+      forecastBox.insertAdjacentHTML("afterbegin", `<dl class="forecast-estimates">
+        <div><dt>只看價格趨勢</dt><dd>${fc.trend_estimate.toFixed(2)} 萬／坪</dd></div>
+        <div><dt>加入地方事件</dt><dd>${estimateText}</dd></div>
+        </dl>`);
+    }
 
+    if (fc?.latest_check) {
+      const check = fc.latest_check;
+      const methods = ["沿用上一季價格","近期價格趨勢","趨勢加事件"];
+      const winners = methods.filter((_,i) => fc.mae[i] === Math.min(...fc.mae));
+      forecastBox.insertAdjacentHTML("beforeend", `<p>最低回測誤差：${winners.join("、")}（依表列精度）。</p>
+        <p>最近一次回測 · ${esc(check.quarter)}：當時資料推估 ${check.estimate.toFixed(2)}，實際 ${check.actual.toFixed(2)} 萬／坪。</p>`);
+      if (fc.radius != null) {
+        const value = fc.predict[0];
+        forecastBox.insertAdjacentHTML("beforeend", `<p>下一季參考範圍：${Math.max(0,value-fc.radius).toFixed(2)}–${(value+fc.radius).toFixed(2)} 萬／坪。依歷史絕對誤差第 80 百分位估算。</p>
+          <p>${fc.trials ? `逐季用當時已知誤差檢查：${fc.covered}／${fc.trials} 季落在範圍內。` : "可驗證區間的歷史季數不足。"}</p>`);
+      }
+    }
+    if (info.ridge) {
+      const r = info.ridge, s = r.scores;
+      forecastBox.insertAdjacentHTML("beforeend", `<h4>跨區 Ridge 實驗模型</h4>
+        ${r.target ? `<p>${esc(r.target)} 實驗估值 <strong>${r.estimate.toFixed(2)} 萬／坪</strong></p>` : ""}
+        <p>${s ? `本區保留測試 ${s.n} 季，平均每坪誤差：上季基準 ${s.carry.toFixed(2)}、事件模型 ${s.event.toFixed(2)}、Ridge ${s.ridge.toFixed(2)} 萬元。` : "本區可比較的保留季度不足。"} 全台成績可展開地圖上的成交資料日期查看。</p>`);
+    }
+    const records = info.tracking || [];
+    if (fc && records.length) {
+      const row = records[0];
+      const today = new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Taipei"}).format(new Date());
+      const activeQuarter = today.slice(0,4)+"Q"+Math.ceil(Number(today.slice(5,7))/3);
+      const target = fc.target.replace(" ","");
+      const status = target < activeQuarter ? "目標季度已結束" : target === activeQuarter ? "當季估計" : "未來季度預估";
+      $("accForecastSummary").textContent = status + " · " + fc.label;
+      const base = fc.history.at(-1), model = fc.predict[0];
+      const diff = model-base;
+      forecastBox.insertAdjacentHTML("afterbegin", `<p><strong>${status}</strong> · 最近留存 ${esc(row.published)}</p>
+        <p>上一季成交 ${base.toFixed(2)} → 模型 ${model.toFixed(2)} 萬／坪（${(100*diff/base).toFixed(1)}%）。
+        ${Math.abs(diff)<=fc.mae[2] ? "估計變動小於或接近歷史平均誤差，漲跌方向難以判斷。" : "估計變動高於歷史平均誤差，仍可對照下方回測。"}</p>`);
+      if (fc.selection_count) forecastBox.insertAdjacentHTML("beforeend", `<p>每季僅用先前成績選方法：後續 ${fc.selection_count} 季平均誤差 ${fc.selection_mae}，同期沿用上一季為 ${fc.selection_baseline} 萬／坪。</p>`);
+    }
+    if (records.length) {
+      const prospective = new Map();
+      for (const r of records) {
+        if (r.timing === "季前" && r.actual != null && !prospective.has(r.target)) prospective.set(r.target,r);
+      }
+      const settled = [...prospective.values()];
+      const score = key => d3.mean(settled,r=>Math.abs(r[key]-r.actual)).toFixed(2);
+      const result = settled.length ? `已對帳 ${settled.length} 個季前目標（各季取最後一版），模型平均誤差 ${score("estimate")}、基準 ${score("baseline")} 萬／坪。` : "目前可評分的季前發布為 0 季，待後續實價資料對帳。";
+      const paired = settled.filter(r => r.ridge != null);
+      const pairedScore = key => d3.mean(paired,r=>Math.abs(r[key]-r.actual)).toFixed(2);
+      const ridgeResult = paired.length ? `<p>同樣 ${paired.length} 個已對帳季前目標：基準 ${pairedScore("baseline")}、事件 ${pairedScore("estimate")}、Ridge ${pairedScore("ridge")} 萬／坪。</p>` : "";
+      const html = records.map(r => `<tr><td>${esc(r.published)}<br>${esc(r.timing)}記錄</td><td>${esc(r.target)}</td><td>${r.baseline}</td><td>${r.estimate}</td><td>${r.ridge ?? "—"}</td><td>${r.actual ?? "待資料"}</td></tr>`).join("");
+      forecastBox.insertAdjacentHTML("beforeend", `<h4>發布追蹤成績單</h4><p>${result}</p>${ridgeResult}<table><caption>每坪萬元；季前、季中、季後依首次記錄該版本的時間標示</caption><thead><tr><th>記錄日</th><th>目標季</th><th>基準</th><th>事件</th><th>Ridge</th><th>實際</th></tr></thead><tbody>${html}</tbody></table>`);
+    }
+    const eventBox = $("accEvent");
+    eventBox.innerHTML = loading ? LOADING : failed ? FAILED : "";
+    $("accEventSummary").textContent = loading ? "讀取中…" : "";
+    if (!loading && !failed) {
+      const count = eventStudy(eventBox, info, t.TOWNNAME);
+      $("accEventSummary").textContent = count ? `${count} 項可比較事件` : "尚無資料";
+    }
   }
 
   // 政策／建設清單共用：超過 limit 筆時先收起來，按「顯示全部」展開
@@ -1085,6 +1330,12 @@
       .attr("x1", 0).attr("x2", W0 - m.r).attr("y1", ly).attr("y2", ly));
     svgT.append("line").attr("class", "tr-lane-line").attr("x1", m.l).attr("x2", W0 - m.r).attr("y1", newBase).attr("y2", newBase);
 
+    const dates = [...evs.filter(e => e.local).map(e => e.d),
+      ...shownBars.flatMap(b => b.ms.filter(m => m.status !== "預計").map(m => m.d))];
+    svgT.selectAll(".event-date-line").data([...new Set(dates.map(Number))]).join("line")
+      .attr("class", "event-date-line").attr("x1", d => x(d)).attr("x2", d => x(d))
+      .attr("y1", m.t).attr("y2", plotB).attr("stroke", "#826c53").attr("opacity", .32)
+      .attr("stroke-dasharray", "2 4").attr("pointer-events", "none");
     const guide = svgT.append("line").attr("class", "tr-guide").attr("y1", m.t).attr("y2", H0 - 2).style("opacity", 0);
 
     // 價格線與每季的點
@@ -1249,6 +1500,77 @@
   ["click", "pointerdown", "wheel"].forEach(t => trendModal.addEventListener(t, e => e.stopPropagation()));
 
   // 小型走勢圖：history 為歷史每坪價，predict 為預測值（虛線）
+  function eventStudy(container, info, townName) {
+    const entries = [
+      ...(info.policies || []).filter(p => p.scope !== "全國").map(p => ({ date: p.date, title: p.title, source: p.source })),
+      ...(info.projects || []).flatMap(p => p.milestones.filter(m => m.status !== "預計")
+        .map(m => ({ date: m.date, title: p.name + "・" + m.label, source: p.source })))
+    ];
+    const index = label => +label.slice(0, 4) * 4 + +label.slice(-1) - 1;
+    const local = new Map((info.history || []).map(h => [index(h[0]), h]));
+    const county = new Map((info.county_history || []).map(h => [index(h[0]), h]));
+    const events = entries.filter(e => /^\d{4}-\d{2}/.test(e.date)).map(e => ({
+      ...e, q: +e.date.slice(0, 4)*4 + Math.floor((+e.date.slice(5,7)-1)/3)
+    })).filter(e => [...local.keys()].some(q => Math.abs(q-e.q)<=4))
+      .sort((a,b) => b.date.localeCompare(a.date));
+    if (!events.length) {
+      container.textContent = "目前沒有與本區成交紀錄期間相近、且有明確月份的地方事件。";
+      return 0;
+    }
+    container.innerHTML = '<label>選擇事件 <select aria-label="選擇事件"></select></label><div class="event-window"></div>';
+    const select = container.querySelector("select");
+    events.forEach((e,i) => select.add(new Option(e.date + " " + e.title, i)));
+    const quake = events.findIndex(e => e.title.includes("0403花蓮地震"));
+    const projectIndex = selectedProject?.town === info.code
+      ? events.findIndex(e => e.title.startsWith(selectedProject.name + "・")) : -1;
+    select.selectedIndex = projectIndex >= 0 ? projectIndex : Math.max(0,quake);
+    const render = () => {
+      const e = events[select.selectedIndex];
+      const peer = info.peers?.[e.q];
+      const peerPoints = new Map((peer?.history || []).map(h => [index(h[0]),h]));
+      const rows = Array.from({length:9}, (_,i) => {
+        const q = e.q+i-4;
+        return { label: Math.floor(q/4)+" Q"+(q%4+1), local:local.get(q), county:county.get(q), peer:peerPoints.get(q) };
+      });
+      const box = container.querySelector(".event-window");
+      box.innerHTML = '<p>實線為本區，虛線為全縣市（含本區）。直線標記事件當季。</p>';
+      const before = rows[3].local, after = rows[5].local;
+      if (before && after) {
+        const change = (after[1]/before[1]-1)*100;
+        box.insertAdjacentHTML("afterbegin", `<p><strong>前一季 → 後一季</strong>　每坪 ${before[1]} → ${after[1]} 萬元（${change>=0?"+":""}${change.toFixed(1)}%），成交 ${before[2]} → ${after[2]} 筆。</p>`);
+      }
+      if (peer) box.insertAdjacentHTML("beforeend", `<p>橘線：${esc(peer.name)}。依事件前四季相對價格走勢選出同縣市對照區；兩區都可能受事件影響。</p>`);
+      if (/^https?:\/\//i.test(e.source || "")) {
+        const source = document.createElement("a");
+        source.href = e.source;
+        source.target = "_blank";
+        source.rel = "noopener noreferrer";
+        source.textContent = "查看事件來源 ↗";
+        box.prepend(source);
+      }
+      const svg = d3.select(box).append("svg").attr("viewBox","0 0 300 115").attr("role","img")
+        .attr("aria-label",e.title+" 前後四季的每坪成交價比較");
+      const x = d3.scaleLinear().domain([0,8]).range([32,286]);
+      const extent = d3.extent(rows.flatMap(r => [r.local?.[1],r.county?.[1],r.peer?.[1]]).filter(Number.isFinite));
+      if (extent[0] === extent[1]) {extent[0]-=1; extent[1]+=1;}
+      const y = d3.scaleLinear().domain(extent).nice().range([91,9]);
+      svg.append("g").attr("transform","translate(30,0)").call(d3.axisLeft(y).ticks(3));
+      svg.append("line").attr("x1",x(4)).attr("x2",x(4)).attr("y1",5).attr("y2",93).attr("stroke","#b5996b");
+      for (const [key,color,dash] of [["county","#ae98db","4 3"],["peer","#f5ab55","2 2"],["local","#50c9b7",null]]) {
+        const line = d3.line().defined(r => !!r[key]).x((r,i)=>x(i)).y(r=>y(r[key][1]));
+        svg.append("path").attr("d",line(rows)).attr("fill","none").attr("stroke",color).attr("stroke-width",2).attr("stroke-dasharray",dash);
+        rows.forEach((r,i)=>{if(r[key]) svg.append("circle").attr("cx",x(i)).attr("cy",y(r[key][1])).attr("r",2).attr("fill",color);});
+      }
+      [0,4,8].forEach(i=>svg.append("text").attr("x",x(i)).attr("y",109).attr("text-anchor","middle").attr("fill","currentColor").attr("font-size",9).text(rows[i].label));
+      box.insertAdjacentHTML("beforeend", '<table><caption>每坪成交中位數（萬元）與本區成交量</caption><thead><tr><th>季度</th><th>'+esc(townName)+'</th><th>全縣市</th>'+(peer ? "<th>"+esc(peer.name)+"</th>" : "")+'<th>本區筆數</th></tr></thead><tbody>'+
+        rows.map((r,i)=>`<tr ${i===4?'class="event-quarter"':''}><td>${r.label}${i===4?" ●":""}</td><td>${r.local?.[1]??"—"}</td><td>${r.county?.[1]??"—"}</td>${peer ? `<td>${r.peer?.[1]??"—"}</td>` : ""}<td>${r.local?.[2]??"—"}</td></tr>`).join("")+
+        '</tbody></table><p>— 表示缺少該季資料。兩地走勢可供對照，單靠前後價差無法判定事件造成的漲跌。</p>');
+    };
+    select.onchange = render;
+    render();
+    return events.length;
+  }
+
   function sparkline(hist, pred) {
     const all = hist.concat(pred), w = 300, h = 90, pad = 8;
     const x = d3.scaleLinear().domain([0, all.length - 1]).range([pad, w - pad]);
@@ -1285,7 +1607,7 @@
     gCountyLabel.selectAll("text").transition().duration(300).style("opacity", 0);
     gFrames.selectAll("path").style("opacity", 0.35);
 
-    drawTowns(county, true);
+    drawTowns(county, false);
     renderPanel();
     await flyTo(countyView(county));
   }
@@ -1365,6 +1687,7 @@
   // 切換層級時更新麵包屑與圖例
   function renderPanel() {
     renderCrumbs();
+    updateQuarterMap();
     renderLegend();
   }
 
@@ -1372,13 +1695,13 @@
   const fmtTick = v => v.toFixed(tickDigits);
   function renderLegend() {
     const lg = $("legend");
-    const scale = state.mode === "county" ? (hasTownPrice ? townPriceScale : null) : (hasCountyPrice ? countyPriceScale : null);
+    const scale = quarterScale || (state.mode !== "country" ? (hasTownPrice ? townPriceScale : null) : (hasCountyPrice ? countyPriceScale : null));
     if (!scale) { lg.hidden = true; return; }
     const [a, b] = scale.domain();
     tickDigits = b - a >= 10 ? 0 : 1;   // 範圍小時多顯示一位小數，刻度才分得開
     const stops = d3.range(0, 1.01, 0.1).map(t => scale(a + (b - a) * t)).join(",");
     lg.hidden = false;
-    lg.innerHTML = `每坪均價（萬元）<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
+    lg.innerHTML = `${mapQuarter ? mapQuarter + " 每坪中位數" : "每坪均價"}（萬元）<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
       <div class="ticks"><span>${fmtTick(a)}</span><span>${fmtTick((a + b) / 2)}</span><span>${fmtTick(b)}</span></div>`;
   }
 
@@ -1419,16 +1742,41 @@
     applyView(countryView());
     renderPanel();
     introAnimation();
+    $("placeInput").disabled = false;
     API.projects().then(setProjects).catch(e => console.warn("[API] 讀取建設失敗", e));
   })();
 
-  document.getElementById("prjToggle").addEventListener("click", e => {
-    e.stopPropagation();
-    showProjects = !showProjects;
-    e.currentTarget.classList.toggle("on", showProjects);
-    e.currentTarget.setAttribute("aria-pressed", showProjects);
+  document.querySelectorAll("[data-layer]").forEach(button => button.onclick = () => {
+    const layer = button.dataset.layer;
+    if (activeLayers.has(layer)) activeLayers.delete(layer); else activeLayers.add(layer);
+    button.setAttribute("aria-pressed", String(activeLayers.has(layer)));
     drawProjects();
   });
+
+  const input = $("placeInput");
+  const normalize = s => s.replaceAll("臺", "台").replace(/\s/g, "");
+  const places = [...counties, ...towns].map(feature => {
+    const p = feature.properties;
+    return { feature, name: p.COUNTYNAME + (p.TOWNNAME || "") };
+  });
+  for (const place of places) $("places").append(new Option(place.name));
+  input.oninput = () => input.setCustomValidity("");
+  $("placeForm").onsubmit = async e => {
+    e.preventDefault();
+    const query = normalize(input.value);
+    const exact = places.find(p => normalize(p.name) === query);
+    const matches = places.filter(p => normalize(p.name).includes(query));
+    const place = exact || (matches.length === 1 && matches[0]);
+    if (!place) {
+      input.setCustomValidity(matches.length ? "請從清單選擇完整地名" : "查無此地名");
+      input.reportValidity();
+      return;
+    }
+    input.value = place.name;
+    const county = countyByCode.get(place.feature.properties.COUNTYCODE);
+    await enterCounty(county);
+    if (place.feature.properties.TOWNCODE && state.county === county && input.value === place.name) await selectTown(place.feature);
+  };
 
   // 給之後串資料用的小工具：在 console 輸入 TW.listCodes('高雄市')
   window.TW = {
