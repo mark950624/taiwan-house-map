@@ -2,11 +2,11 @@
 
 執行方式
   - 最外層 run.py 按 ▶，選「2. 更新房價資料」
-  - 或在終端機：python price.py              最近 20 季（5 年）
-               python price.py --latest 8   最近 8 季
-               python price.py --seasons 114S1 114S2
-               python price.py --offline    不下載，只用 price_data/raw/ 裡的 zip
-               python price.py --no-site    不更新網站資料
+  - 或在終端機：python run.py price              最近 20 季（5 年）
+               python run.py price --latest 8   最近 8 季
+               python run.py price --seasons 114S1 114S2
+               python run.py price --offline    不下載，只用 price_data/raw/ 裡的 zip
+               python run.py price --no-site    不更新網站資料
 
 輸出（price_data/output/，utf-8-sig，用 Excel 開中文不會亂碼）
   transactions.csv      每一筆成交（去重後）
@@ -15,8 +15,8 @@
   county_summary.csv    各縣市最近 12 個月每坪均價
   yearly_summary.csv    各區、各縣市每一年的每坪均價
   quarterly_summary.csv 各區、各縣市每一季的每坪中位數（網站走勢圖用，也寫進 data.json）
-  presale_projects.csv  預售屋新建案：建案名稱、開賣時間、戶數、均價（網站「相關建案」用，也寫進 backend/presale.json）
-並更新 backend/data.json（網站地圖依每坪均價上色）
+  presale_projects.csv  預售屋新建案：建案名稱、開賣時間、戶數、均價（網站「相關建案」用，也寫進 backend/data/presale.json）
+並更新 backend/data/data.json（網站地圖依每坪均價上色）
 
 資料來源：內政部不動產交易實價查詢服務網 https://plvr.land.moi.gov.tw/DownloadOpenData
 授權：政府資料開放授權條款第 1 版（使用時要標示出處）
@@ -54,12 +54,15 @@ from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 # ════════════════════════════════════════════════════════════════
 # 1. 設定
 # ════════════════════════════════════════════════════════════════
-ROOT = Path(__file__).resolve().parent                  # 專案根目錄（index.html 那層）
-RAW_DIR = ROOT / "price_data" / "raw"                   # 下載下來的原始 zip
-OUTPUT_DIR = ROOT / "price_data" / "output"             # 整理好的 CSV
-BACKEND_DATA = ROOT / "backend" / "data.json"           # 網站後端讀的資料
-BACKEND_PRESALE = BACKEND_DATA.with_name("presale.json")             # 各區預售屋新建案（網站「相關建案」用）
-TOWNS_TOPO = ROOT / "data" / "taiwan-towns.js"          # 用來對照行政區代碼
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 讓 config.py 找得到
+import config  # noqa: E402  路徑都集中在專案根目錄的 config.py
+
+ROOT = config.ROOT
+RAW_DIR = config.RAW_DIR                                # 下載下來的原始 zip
+OUTPUT_DIR = config.OUTPUT_DIR                          # 整理好的 CSV
+BACKEND_DATA = config.PRICE_JSON                        # 網站後端讀的資料
+BACKEND_PRESALE = config.PRESALE_JSON                   # 各區預售屋新建案（網站「相關建案」用）
+TOWNS_TOPO = config.TOWNS_TOPO                          # 用來對照行政區代碼
 
 SQM_PER_PING = 3.305785                                 # 1 坪 = 3.305785 平方公尺
 MIN_QUARTER_SAMPLES = 3                                 # 一季少於幾筆就不畫在走勢圖上
@@ -751,7 +754,7 @@ class PresaleProjects:
 
 
 def write_presale(rows, codes):
-    """backend/presale.json：{"towns": {TOWNCODE: [...]}, "counties": {縣市: [...]}}，新的在前"""
+    """backend/data/presale.json：{"towns": {TOWNCODE: [...]}, "counties": {縣市: [...]}}，新的在前"""
     towns, counties = defaultdict(list), defaultdict(list)
     for r in sorted(rows, key=lambda r: r["first"], reverse=True):
         item = {k: r[k] for k in ("name", "road", "first", "last", "units", "price", "type", "floors", "before_window")}
@@ -795,7 +798,7 @@ def quarterly(rows, first_quarter: str = "") -> Dict[tuple, List[list]]:
 
 
 def write_site_data(counties, towns, period, codes, history=None):
-    """寫回 backend/data.json，網站重新整理就會依新的均價上色"""
+    """寫回 backend/data/data.json，網站重新整理就會依新的均價上色"""
     c_map = {c["county_code"]: c for c in counties if c["county_code"]}
     t_map = {t["town_code"]: t for t in towns if t["town_code"]}
     # 實價登錄的新竹市、嘉義市不分區（區名就寫「新竹市」）→ 各區都用全市的價格
@@ -946,7 +949,7 @@ def run(latest: int = DEFAULT_SEASONS, seasons: Optional[List[str]] = None,
         write_site_data(counties, towns, period, codes, history)
         write_presale(p_rows, codes)
         priced = sum(1 for t in towns if t["price"] is not None)
-        print(f"④ 更新網站資料：期間 {period}，{priced} 個區有均價 → backend/data.json")
+        print(f"④ 更新網站資料：期間 {period}，{priced} 個區有均價 → backend/data/data.json")
     print(f"完成，用時 {time.time() - t0:.0f} 秒。")
 
 

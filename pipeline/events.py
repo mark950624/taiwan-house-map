@@ -1,4 +1,4 @@
-"""政策與建設自動更新：抓新聞 → 本機 Ollama 判讀 → 合併進 backend/events.csv
+"""政策與建設自動更新：抓新聞 → 本機 Ollama 判讀 → 合併進 backend/data/events.csv
 
 流程
   ① 抓資料（官方優先）：
@@ -10,7 +10,7 @@
   ② 粗篩：只留下標題含「動工、通車、管制、囤房稅、社宅…」等字、且在時間範圍內的新聞
   ③ 判讀：交給本機 Ollama 模型，輸出固定格式的 JSON（是不是政策/建設/事件、哪個縣市、哪些區、日期、方向）
   ④ 合併：同一項建設的多則新聞併成一筆（只新增里程碑），同一項政策不重複；區名用地圖資料檢查
-  ⑤ 輸出：backend/events.csv（網站與程式都讀這一份，可以直接用 Excel 開、改）
+  ⑤ 輸出：backend/data/events.csv（網站與程式都讀這一份，可以直接用 Excel 開、改）
           信心度不足的放到 price_data/events_review.csv 給人確認
      判讀途中每 20 則就存一次，中斷（Ctrl+C）也不會白跑，下次從沒判讀過的接著做
 
@@ -24,17 +24,17 @@ events.csv 格式（一列一個節點）
 第一次使用
   1. 安裝 Ollama：https://ollama.com/download
   2. 下載模型（中文表現好、約 9GB）：ollama pull qwen2.5:14b
-  3. VS Code 執行 run.py → 選 3；或 python events.py
+  3. VS Code 執行 run.py → 選 3；或 python run.py events
 
 常用參數
-  python events.py                  抓最近 30 天（第一次跑抓 180 天）
-  python events.py --days 365       指定往回抓幾天
-  python events.py --model qwen2.5:7b   換模型（電腦較慢時可改用較小的 7b）
-  python events.py --limit 50       最多送幾則新聞給模型（先試跑用）
-  python events.py --dry-run        只顯示會新增什麼，不寫檔
-  python events.py --backfill       回補：逐年回頭搜尋 2020 年以後的地方政策（只需跑一次，約 1~2 小時）
-  python events.py --backfill --from-year 2023   只回補 2023 年以後
-  python events.py --recheck        用最新規則重新檢查已自動加入的資料（去掉重複、空泛、無關的；不需要 Ollama）
+  python run.py events                  抓最近 30 天（第一次跑抓 180 天）
+  python run.py events --days 365       指定往回抓幾天
+  python run.py events --model qwen2.5:7b   換模型（電腦較慢時可改用較小的 7b）
+  python run.py events --limit 50       最多送幾則新聞給模型（先試跑用）
+  python run.py events --dry-run        只顯示會新增什麼，不寫檔
+  python run.py events --backfill       回補：逐年回頭搜尋 2020 年以後的地方政策（只需跑一次，約 1~2 小時）
+  python run.py events --backfill --from-year 2023   只回補 2023 年以後
+  python run.py events --recheck        用最新規則重新檢查已自動加入的資料（去掉重複、空泛、無關的；不需要 Ollama）
 
 已判讀過的新聞會記在 price_data/news_seen.json，下次不會重複送給模型。
 """
@@ -60,19 +60,19 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-import price  # 共用：專案路徑、norm_text、行政區代碼、HTTPS 憑證設定
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # 讓 config.py、pipeline 找得到
+import config  # noqa: E402
+from pipeline import price  # noqa: E402  共用：norm_text、行政區代碼、HTTPS 憑證設定
 
 # ════════════════════════════════════════════════════════════════
 # 1. 設定
 # ════════════════════════════════════════════════════════════════
-ROOT = price.ROOT
-EVENTS_CSV = ROOT / "backend" / "events.csv"
-OLD_JSON = ROOT / "backend" / "events.json"              # 舊版格式，第一次執行會自動轉成 CSV 後刪掉
-OLD_DOC_CSV = ROOT / "docs" / "政策與建設整理.csv"         # 舊版的表格輸出，已不需要
+ROOT = config.ROOT
+EVENTS_CSV = config.EVENTS_CSV
 CHECKPOINT_EVERY = 20
 BACKFILL_FROM = 2020
-REVIEW_CSV = ROOT / "price_data" / "events_review.csv"
-SEEN_JSON = ROOT / "price_data" / "news_seen.json"
+REVIEW_CSV = config.EVENTS_REVIEW_CSV
+SEEN_JSON = config.NEWS_SEEN_JSON
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:14b")
@@ -632,9 +632,6 @@ class Store:
         self.changes: List[str] = []
         if path.exists():
             self.data = read_events_csv(path, self)
-        elif OLD_JSON.exists():                                  # 舊版 events.json → 轉成 CSV
-            self.data = json.loads(OLD_JSON.read_text(encoding="utf-8"))
-            print(f"  （第一次使用 CSV 格式：從 {OLD_JSON.name} 轉換，存檔後會刪掉舊檔）")
         else:
             self.data = {}
         for k in ("policies", "projects", "events"):
@@ -886,11 +883,6 @@ class Store:
                 time.sleep(6)
         else:
             raise SystemExit(f"  ✗ 無法寫入 {self.path}，判讀結果暫存在 {tmp.name}，關掉 Excel 後把它改名成 {self.path.name} 即可。")
-        for old in (OLD_JSON, OLD_DOC_CSV):
-            try:
-                old.unlink()
-            except OSError:
-                pass
 
 
 CSV_FIELDS = ["編號", "類型", "名稱", "節點", "日期", "狀態", "日期性質", "層級", "發布單位", "分類",

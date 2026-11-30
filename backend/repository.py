@@ -1,6 +1,6 @@
 """資料存取層
 
-API 只透過這裡的函式拿資料。目前讀 backend/data.json（現在是空的），
+API 只透過這裡的函式拿資料。讀 backend/data/ 裡的資料檔（路徑設定在 config.py），
 之後接上真正的資料庫（SQLite / PostgreSQL）或你的爬蟲、預測模型結果時，
 只要改這個檔案裡的函式，app.py 和前端都不用動。
 """
@@ -12,7 +12,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
-DATA_FILE = Path(__file__).with_name("data.json")
+import config
+
+DATA_FILE = config.PRICE_JSON
 
 
 @lru_cache(maxsize=1)
@@ -58,11 +60,11 @@ def get_town_detail(town_code: str) -> Optional[dict]:
 
 
 # ---------------------------------------------------------------------------
-# 政策與建設（events.py 產生的 backend/events.csv）
+# 政策與建設（pipeline/events.py 產生的 backend/data/events.csv）
 # ---------------------------------------------------------------------------
 
-EVENTS_FILE = Path(__file__).with_name("events.csv")
-TOWNS_JS = Path(__file__).resolve().parent.parent / "data" / "taiwan-towns.js"
+EVENTS_FILE = config.EVENTS_CSV
+TOWNS_JS = config.TOWNS_TOPO
 CITYWIDE = {"新竹市", "嘉義市"}          # 實價登錄只有全市資料的市，建設一律算全市
 
 
@@ -76,7 +78,7 @@ def _split(s: str) -> list:
 
 @lru_cache(maxsize=1)
 def _topology() -> dict:
-    """讀前端地圖用的 data/taiwan-towns.js（行政區代碼、名稱）"""
+    """讀前端地圖用的 frontend/data/taiwan-towns.js（行政區代碼、名稱）"""
     try:
         text = TOWNS_JS.read_text(encoding="utf-8")
         return json.loads(text[text.index("{"): text.rindex("}") + 1])
@@ -246,12 +248,12 @@ def _project_places(row: dict) -> tuple:
     return towns, [cidx[c] for c in whole]
 
 
-PRESALE_FILE = Path(__file__).with_name("presale.json")
+PRESALE_FILE = config.PRESALE_JSON
 _presale_cache = {"mtime": None, "data": {}}
 
 
 def _presale() -> dict:
-    """price.py 從實價登錄預售屋整理出的新建案；檔案更新就重讀"""
+    """pipeline/price.py 從實價登錄預售屋整理出的新建案；檔案更新就重讀"""
     try:
         mtime = PRESALE_FILE.stat().st_mtime
     except OSError:
@@ -274,7 +276,7 @@ def _town_presale(town_code: str) -> list:
     return lst or []
 
 
-COORDS_FILE = Path(__file__).with_name("project_coords.csv")
+COORDS_FILE = config.PROJECT_COORDS_CSV
 # 經緯度 → 地圖座標（taiwan-towns.js 的 mercatorTw，用台鐵車站位置擬合，誤差約數百公尺；離島插圖不適用）
 _LL2XY = ((159.37175, 3.24534, -19006.0302), (0.24100, -9153.27681, 4152.78380))
 END_RE = re.compile(r"通車|完工|竣工|落成|啟用|營運|成圓|量產|放量|開幕")

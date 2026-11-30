@@ -80,11 +80,11 @@
 | 框 | 用到的欄位 |
 | --- | --- |
 | 當前價格 | `price`、`change`、`updated`；走勢圖用 `history`（本區每季中位數：季、萬元/坪、筆數）、`county_history`（虛線），並把 `policies`、`projects` 裡有日期的項目畫成節點 |
-| 適用政策 | `policies[]`：中央（`scope` = 全國）＋本縣市；來自 `backend/events.csv` |
-| 相關建案 | `projects[]`：公共建設，本區優先，再來是全縣市性的建設；`milestones` 畫成時間軸。`presale[]`：實價登錄預售屋整理出的新建案（`price.py` 產生 `backend/presale.json`），新的在前 |
+| 適用政策 | `policies[]`：中央（`scope` = 全國）＋本縣市；來自 `backend/data/events.csv` |
+| 相關建案 | `projects[]`：公共建設，本區優先，再來是全縣市性的建設；`milestones` 畫成時間軸。`presale[]`：實價登錄預售屋整理出的新建案（`pipeline/price.py` 產生 `backend/data/presale.json`），新的在前 |
 | 走勢預測 | `forecast.label`（標題列摘要）、`forecast.text`、`forecast.history`（實線）、`forecast.predict`（虛線，接在 history 後面） |
 
-`history` 由 `price.py` 產生（寫進 `backend/data.json`，同時輸出 `price_data/output/quarterly_summary.csv`）。
+`history` 由 `pipeline/price.py` 產生（寫進 `backend/data/data.json`，同時輸出 `price_data/output/quarterly_summary.csv`）。
 
 ---
 
@@ -103,9 +103,9 @@
 
 - `towns`：經過的行政區代碼（依 `events.csv` 的「行政區」順序）
 - `counties`：只知道縣市、不知道哪一區的建設
-- `coords`：實際位置，來自 `backend/project_coords.csv`（`編號,名稱,座標`，座標寫「緯度,經度;緯度,經度」，路線分好幾段用 `|` 隔開），後端已換成地圖座標。有座標的建設，圓章畫在真正的位置、路線畫出實際走向；沒有座標的才退回畫在行政區地名下方
+- `coords`：實際位置，來自 `backend/data/project_coords.csv`（`編號,名稱,座標`，座標寫「緯度,經度;緯度,經度」，路線分好幾段用 `|` 隔開），後端已換成地圖座標。有座標的建設，圓章畫在真正的位置、路線畫出實際走向；沒有座標的才退回畫在行政區地名下方
 - `done`：沒有「預計」的節點、且最後一個節點是通車／完工／啟用等，代表已蓋完，地圖上不畫（行政區走勢圖仍會顯示這段歷史）
-- 社宅不列入建設（`events.py` 自動抓新聞時也會排除）
+- 社宅不列入建設（`pipeline/events.py` 自動抓新聞時也會排除）
 
 ---
 
@@ -117,4 +117,4 @@
 const API_BASE = "";   // 前後端在同一台伺服器就留空；分開部署時填後端網址
 ```
 
-網站要透過伺服器開啟（`run.py` → 1. 啟動網站），直接雙擊 `index.html` 會讀不到房價資料。
+網站要透過伺服器開啟（`run.py` → 1. 啟動網站），直接雙擊 `frontend/index.html` 會讀不到房價資料。

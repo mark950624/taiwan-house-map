@@ -2,15 +2,15 @@
 
 在 VS Code 打開這個檔案，按右上角的 ▶（Run Python File），會問你要做什麼：
   1. 啟動網站       開伺服器 http://127.0.0.1:8000 並打開瀏覽器（改後端程式存檔會自動重新載入）
-  2. 更新房價資料   下載實價登錄 → 去重 → 輸出 CSV → 更新網站資料（詳見 price.py）
-  3. 更新政策與建設 抓新聞 → 本機 Ollama 判讀 → 更新 backend/events.csv（詳見 events.py）
+  2. 更新房價資料   下載實價登錄 → 去重 → 輸出 CSV → 更新網站資料（詳見 pipeline/price.py）
+  3. 更新政策與建設 抓新聞 → 本機 Ollama 判讀 → 更新 backend/data/events.csv（詳見 pipeline/events.py）
 第一次執行會自動安裝需要的套件（requirements.txt）。
 
 也可以在終端機直接指定：
   python run.py web               啟動網站
   python run.py price             更新房價資料（最近 20 季）
-  python run.py price --latest 8  其他參數同 price.py
-  python run.py events            更新政策與建設（參數同 events.py，例如 --days 90）
+  python run.py price --latest 8  其他參數同 pipeline/price.py
+  python run.py events            更新政策與建設（參數同 pipeline/events.py，例如 --days 90）
   python run.py events --backfill 回補 2020 年以後的地方政策（只需跑一次）
 """
 import importlib.util
@@ -53,16 +53,16 @@ def start_web():
     if os.getenv("OPEN_BROWSER", "1") != "0":
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     uvicorn.run("backend.app:app", host=HOST, port=port, reload=True,
-                reload_dirs=[str(ROOT / "backend")], log_level="info")
+                reload_dirs=[str(ROOT / "backend"), str(ROOT / "frontend")], log_level="info")
 
 
 def start_price(argv):
-    import price
+    from pipeline import price
     price.main(argv)
 
 
 def start_events(argv):
-    import events
+    from pipeline import events
     events.main(argv)
 
 

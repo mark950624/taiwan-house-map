@@ -1,25 +1,24 @@
 """台灣房價地圖 — FastAPI 後端
 
-啟動（在專案根目錄，也就是 index.html 所在的資料夾執行）：
-    pip install -r backend/requirements.txt
-    uvicorn backend.app:app --reload
+啟動（在專案根目錄，也就是 run.py 所在的資料夾執行）：
+    pip install -r requirements.txt
+    uvicorn backend.app:app --reload      （或直接 python run.py web）
 然後打開 http://127.0.0.1:8000 ，網頁和 API 都由這個伺服器提供。
 API 文件：http://127.0.0.1:8000/docs
 """
 import os
-from pathlib import Path
+from typing import List
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import repository as repo
-from typing import List
+import config
 
+from . import repository as repo
 from .schemas import Overview, ProjectMarker, TownDetail
 
-ROOT = Path(__file__).resolve().parent.parent  # 前端檔案所在的資料夾
 
 app = FastAPI(title="台灣房價地圖 API", version="0.1.0")
 
@@ -75,11 +74,11 @@ def projects():
 
 
 # ---------------- 前端網頁 ----------------
-# 只開放前端需要的資料夾，避免把 backend/ 的程式碼也公開出去
-for folder in ("css", "js", "data", "lib"):
-    app.mount(f"/{folder}", StaticFiles(directory=ROOT / folder), name=folder)
+# 只開放 frontend/ 底下前端需要的資料夾，避免把 backend/ 的程式碼也公開出去
+for folder in config.FRONTEND_STATIC:
+    app.mount(f"/{folder}", StaticFiles(directory=config.FRONTEND_DIR / folder), name=folder)
 
 
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 def index():
-    return FileResponse(ROOT / "index.html")
+    return FileResponse(config.FRONTEND_INDEX)
