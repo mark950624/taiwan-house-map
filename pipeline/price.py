@@ -707,10 +707,12 @@ class PresaleProjects:
     def add(self, records):
         seen = {}
         for r in records:
-            if r["category"] != "預售屋" or not r.get("project") or r.get("cancelled"):
+            if r["category"] != "預售屋":
                 continue
             seen[r["uid"] or id(r)] = r              # 同一筆編號只算一次（後面季度的更正為準）
         for r in seen.values():
+            if not r.get("project") or r.get("cancelled"):
+                continue
             name = r["project"].replace("?", "").replace("\uFFFD", "").strip(" _-")
             if not name:
                 continue
@@ -911,9 +913,9 @@ def collect_zips(latest: int, seasons: Optional[List[str]], offline: bool) -> Li
 
 
 def run(latest: int = DEFAULT_SEASONS, seasons: Optional[List[str]] = None,
-        offline: bool = False, update_site: bool = True):
+        offline: bool = False, update_site: bool = True, *, archives=None):
     t0 = time.time()
-    zips = collect_zips(latest, seasons, offline)
+    zips = collect_zips(latest, seasons, offline) if archives is None else archives
     if not zips:
         print("沒有任何資料檔可以處理。可以到 https://plvr.land.moi.gov.tw/DownloadOpenData "
               "手動下載「非本期」CSV 格式的 zip，放進 price_data/raw/ 再用 --offline 執行。")
@@ -990,6 +992,7 @@ def run(latest: int = DEFAULT_SEASONS, seasons: Optional[List[str]] = None,
         priced = sum(1 for t in towns if t["price"] is not None)
         print(f"④ 更新網站資料：期間 {period}，{priced} 個區有均價 → backend/data/data.json")
     print(f"完成，用時 {time.time() - t0:.0f} 秒。")
+    return period
 
 
 def main(argv=None):

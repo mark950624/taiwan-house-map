@@ -11,6 +11,8 @@ class PriceSummary(BaseModel):
 
 
 class Overview(BaseModel):
+    version: str = ""
+    price_imported_at: Optional[str] = None
     coverage_changes: Optional[dict] = None
     quarterly: Dict[str, List[Tuple[str, float, int]]] = Field(default_factory=dict)
     ridge: dict = Field(default_factory=dict)

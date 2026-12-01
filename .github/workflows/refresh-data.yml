@@ -1,0 +1,80 @@
+name: 更新網站資料
+
+on:
+  schedule:
+    - cron: '37 2 * * *'  # 每天台灣時間 10:37
+  workflow_dispatch:
+
+concurrency:
+  group: publish-housing-data-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m pipeline.refresh_prices
+      - name: 發布通過檢查的房價及估值
+        run: |
+          git add backend/data/data.json backend/data/presale.json backend/data/forecast_history.sqlite3 backend/data/price-release.json
+          if git diff --cached --quiet; then exit 0; fi
+          python -m pipeline.verify_release
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m '更新實價登錄與房價預估'
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+
+  events:
+    needs: prices
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt opencc-python-reimplemented
+      - uses: actions/cache/restore@v4
+        with:
+          path: price_data/news_seen.json
+          key: news-seen-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: news-seen-v1-
+      - name: 啟動本次作業的 Ollama
+        run: |
+          docker run -d --name housing-news -p 127.0.0.1:11434:11434 ollama/ollama
+          curl --fail --retry 12 --retry-connrefused --retry-delay 2 http://127.0.0.1:11434/api/tags
+          docker exec housing-news ollama pull qwen2.5:3b
+      - run: python run.py events --model qwen2.5:3b --days 10 --limit 20
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('price_data/events_review.csv') != ''
+        with:
+          name: 待確認新聞
+          path: price_data/events_review.csv
+      - name: 發布事件及相對應的預估紀錄
+        run: |
+          git add backend/data/events.csv backend/data/forecast_history.sqlite3
+          if git diff --cached --quiet; then exit 0; fi
+          python -m pipeline.verify_release
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m '更新政策及地方事件'
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+      - uses: actions/cache/save@v4
+        if: hashFiles('price_data/news_seen.json') != ''
+        with:
+          path: price_data/news_seen.json
+          key: news-seen-v1-${{ github.run_id }}-${{ github.run_attempt }}

@@ -2,6 +2,14 @@
 
 各版功能與資料處理變更請見[更新日誌](CHANGELOG.md)。
 
+## 部署後自動更新
+
+將本版本合併至 GitHub 預設分支，啟用 Actions，並允許排程使用的 `GITHUB_TOKEN` 寫入該分支。Render Web Service 連結同一分支，Auto-Deploy 選 **On Commit**。啟動命令為 `uvicorn backend.app:app --host 0.0.0.0 --port $PORT`，建置命令為 `pip install -r requirements.txt`。若有部署路徑篩選，須涵蓋 `backend/data/`。
+
+[資料更新工作流程](.github/workflows/refresh-data.yml) 排在每天台灣時間 10:37，實際開始時間依 GitHub 排隊狀況而定。也可從 Actions 的「更新網站資料」選擇 Run workflow。房價使用內政部最近二十個季檔、季度之後的各期與本期檔重算。當期內容和目錄相同會跳過。只有完整下載、產生資料、通過 API 與 SQLite 檢查後才提交同一批檔案。失敗保留已發布版，下次排程重新檢查。
+
+新聞作業在 GitHub 執行環境啟動 Ollama，每天從最近十天的候選新聞最多處理二十則，待確認的結果可從該次執行的 Artifacts 下載。新增設施的精確座標仍由人工維護。網站提供成交截止日與最近房價匯入時間；使用者開著地圖時會每五分鐘檢查一次，切回分頁也會檢查。
+
 全台縣市 → 鄉鎮市區 → 單一區的互動地圖：依每坪均價上色，顯示台鐵、高鐵、捷運、國道，
 以及每一區的當前價格、適用政策、相關建案、走勢預測。房價資料來自內政部實價登錄。
 

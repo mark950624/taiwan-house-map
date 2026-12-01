@@ -10,6 +10,7 @@
   // 房價資料：啟動時由 API.overview() 從後端 /api/overview 載入
   const PRICE = { counties: {}, towns: {} };
   const townDetailCache = new Map();
+  let displayedVersion = "";
 
   const counties = topojson.feature(topo, topo.objects.counties).features;
   const towns = topojson.feature(topo, topo.objects.towns).features;
@@ -55,6 +56,12 @@
     document.getElementById("trackingCounts").textContent = track?.published
       ? `本機發布 ${track.published}。目標季度已結束 ${track.past} 區、本季 ${track.current} 區、未來季度 ${track.future} 區。`
       : "目前沒有發布紀錄。";
+    if (data?.price_imported_at) {
+      const p = document.createElement("p");
+      const stamp = new Intl.DateTimeFormat("zh-TW", {dateStyle:"medium", timeStyle:"short", timeZone:"Asia/Taipei"});
+      p.textContent = "房價匯入時間（台灣）：" + stamp.format(new Date(data.price_imported_at));
+      $("trackingCounts").append(p);
+    }
     const changes = data?.coverage_changes;
     if (changes) {
       const byCode = new Map(towns.map(t=>[t.properties.TOWNCODE,t.properties.COUNTYNAME+t.properties.TOWNNAME]));
@@ -556,6 +563,7 @@
   let mapQuarter = "", cutoffDate = "", quarterScale = null;
   function configureQuarters(histories, end) {
     cutoffDate = end || "";
+    quarterly.clear();
     for (const [code, history] of Object.entries(histories)) {
       for (const [q,price,count] of history) {
         if (!quarterly.has(q)) quarterly.set(q,new Map());
@@ -563,12 +571,19 @@
       }
     }
     const picker = $("mapPeriod");
+    picker.replaceChildren(new Option("近一年",""));
     for (const q of [...quarterly.keys()].sort().reverse()) picker.add(new Option(q.replace("Q"," Q"),q));
     picker.disabled = !quarterly.size;
+    if (!quarterly.has(mapQuarter)) mapQuarter = "";
+    picker.value = mapQuarter;
+    const updateScale = () => {
+      const values = Array.from(quarterly.get(mapQuarter)?.values() || [], row => row.price);
+      quarterScale = values.length ? makeScale(values) : null;
+    };
+    updateScale();
     picker.onchange = () => {
       mapQuarter = picker.value;
-      const values = [...(quarterly.get(mapQuarter)?.values() || [])].map(v=>v.price);
-      quarterScale = values.length ? makeScale(values) : null;
+      updateScale();
       hideTooltip();
       updateQuarterMap();
       renderLegend();
@@ -1014,6 +1029,7 @@
 
   // 進入區時：先用總覽資料畫出來，再向 API 要這一區的完整資料（政策、建案、預測）
   function renderDetail() {
+    const version = displayedVersion;
     const code = state.town.properties.TOWNCODE;
     const cached = townDetailCache.get(code);
     fillDetail(cached || null, !cached);
@@ -1021,14 +1037,16 @@
     if (cached) return;
     API.townDetail(code, {
       onSlow: () => { // 伺服器可能在休眠，把「讀取中」換成喚醒提示
-        if (!state.town || state.town.properties.TOWNCODE !== code) return;
+        if (displayedVersion !== version || !state.town || state.town.properties.TOWNCODE !== code) return;
         detail.querySelectorAll(".acc-loading").forEach(el => { el.outerHTML = WAKING; });
         detail.querySelectorAll(".acc-sum").forEach(el => { if (el.textContent === "讀取中…") el.textContent = "喚醒中…"; });
       },
     }).then(d => {
+      if (displayedVersion !== version) return;
       townDetailCache.set(code, d || {});
       if (state.town && state.town.properties.TOWNCODE === code) fillDetail(d || {}, false);
     }).catch(err => {
+      if (displayedVersion !== version) return;
       console.warn("[API] 讀取區資料失敗", err);
       if (state.town && state.town.properties.TOWNCODE === code) fillDetail({}, false, true);
     });
@@ -1733,8 +1751,45 @@
   window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(redrawAll, 120); });
 
   // ---------------- 啟動：先載入房價總覽，再畫地圖 ----------------
+  let refreshing = false;
+  async function refreshPublishedData() {
+    if (document.hidden || refreshing) return;
+    refreshing = true;
+    try {
+      const { version } = await API.version();
+      if (version === displayedVersion) return;
+      const [overview, projects] = await Promise.all([API.overview(), API.projects()]);
+      if (!overview?.version || !Array.isArray(projects) || overview.version !== version) return;
+      const town = state.town;
+      const code = town?.properties.TOWNCODE;
+      const detailData = code ? await API.townDetail(code) : null;
+      if ((await API.version()).version !== version) return;
+      displayedVersion = version;
+      townDetailCache.clear();
+      if (code) townDetailCache.set(code, detailData || {});
+      setPriceData(overview);
+      setProjects(projects);
+      if (state.county) {
+        townFill = townColors(state.county.properties.COUNTYCODE, countyFill(state.county));
+        gTownBase.selectAll("path").attr("fill", d => darker(townFill.get(d.properties.TOWNCODE)));
+      } else {
+        gCountyTop.selectAll("path").attr("fill", countyFill);
+        gCountyBase.selectAll("path").attr("fill", d => darker(countyFill(d)));
+      }
+      renderPanel();
+      if (state.town) renderDetail();
+    } catch (err) {
+      console.warn("[API] 更新未完成，稍後重試", err);
+    } finally {
+      refreshing = false;
+    }
+  }
   (async () => {
-    try { setPriceData(await API.overview()); }
+    try {
+      const overview = await API.overview();
+      setPriceData(overview);
+      displayedVersion = overview?.version || "";
+    }
     catch (e) { console.warn("[API] 讀取房價總覽失敗，先不上色", e); setPriceData(null); }
     measure();
     drawCounties();
@@ -1743,7 +1798,10 @@
     renderPanel();
     introAnimation();
     $("placeInput").disabled = false;
-    API.projects().then(setProjects).catch(e => console.warn("[API] 讀取建設失敗", e));
+    try { setProjects(await API.projects()); }
+    catch (e) { displayedVersion = ""; console.warn("[API] 讀取建設失敗", e); }
+    setInterval(refreshPublishedData, 5 * 60 * 1000);
+    document.addEventListener("visibilitychange", refreshPublishedData);
   })();
 
   document.querySelectorAll("[data-layer]").forEach(button => button.onclick = () => {
