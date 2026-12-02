@@ -5,6 +5,7 @@ API 只透過這裡的函式拿資料。讀 backend/data/ 裡的資料檔（路�
 只要改這個檔案裡的函式，app.py 和前端都不用動。
 """
 import csv
+import hashlib
 import json
 import math
 import re
@@ -15,18 +16,45 @@ from typing import Optional
 import config
 
 DATA_FILE = config.PRICE_JSON
+PRICE_RELEASE = config.SITE_DATA_DIR / "price-release.json"
+
+
+def data_version():
+    from .ledger import DB
+    files = (DATA_FILE, PRICE_RELEASE, config.EVENTS_CSV, config.PRESALE_JSON, config.PROJECT_COORDS_CSV, DB)
+    return _digest_files(tuple((p, p.stat().st_mtime_ns) for p in files if p.exists()))
 
 
 @lru_cache(maxsize=1)
+def _digest_files(files):
+    digest = hashlib.sha256()
+    for path, _ in files:
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def _load_data() -> dict:
+    return _read_price_version(DATA_FILE.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=1)
+def _read_price_version(stamp) -> dict:
     with DATA_FILE.open(encoding="utf-8") as f:
         return json.load(f)
 
 
 def get_overview() -> dict:
     """回傳各縣市、各區的每坪均價與漲跌（只要地圖上色需要的欄位）"""
+    from .ledger import history
+    from .ridge import report
     data = _load_data()
     return {
+        "version": data_version(),
+        "price_imported_at": json.loads(PRICE_RELEASE.read_text(encoding="utf8"))["imported_at"] if PRICE_RELEASE.exists() else None,
+        "ridge": report()[0],
+        "coverage_changes": data.get("coverage_changes"),
+        "quarterly": {code: t["history"] for code, t in data.get("towns", {}).items() if t.get("history")},
+        "tracking": history(),
         "counties": data.get("counties", {}),
         "towns": {
             code: {"price": t.get("price"), "change": t.get("change"), "count": t.get("count")}
@@ -56,6 +84,15 @@ def get_town_detail(town_code: str) -> Optional[dict]:
     presale = _town_presale(town_code)
     if presale:
         detail["presale"] = presale
+    from .analysis import forecast, comparable_towns
+    if names:
+        detail["peers"] = comparable_towns(town_code, names, detail, _load_data()["towns"], _town_names())
+    _events()
+    detail['forecast'] = forecast(town_code, detail, DATA_FILE.stat().st_mtime_ns, _events_cache['mtime'])
+    from .ledger import history
+    detail['tracking'] = history(town_code)
+    from .ridge import report
+    detail['ridge'] = report()[1].get(town_code)
     return detail
 
 

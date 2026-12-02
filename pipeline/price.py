@@ -707,10 +707,12 @@ class PresaleProjects:
     def add(self, records):
         seen = {}
         for r in records:
-            if r["category"] != "預售屋" or not r.get("project") or r.get("cancelled"):
+            if r["category"] != "預售屋":
                 continue
             seen[r["uid"] or id(r)] = r              # 同一筆編號只算一次（後面季度的更正為準）
         for r in seen.values():
+            if not r.get("project") or r.get("cancelled"):
+                continue
             name = r["project"].replace("?", "").replace("\uFFFD", "").strip(" _-")
             if not name:
                 continue
@@ -797,7 +799,20 @@ def quarterly(rows, first_quarter: str = "") -> Dict[tuple, List[list]]:
     return out
 
 
-def write_site_data(counties, towns, period, codes, history=None):
+def coverage_changes(previous, current):
+    def covered(data):
+        return {(code,q) for code,t in data.get("towns", {}).items() for q,_,_ in t.get("history", [])}
+
+    before, after = covered(previous), covered(current)
+    new = sorted(after-before)
+    return {
+        "new_quarters": sorted({q for _,q in after}-{q for _,q in before}),
+        "added": new, "removed": sorted(before-after),
+        "first_towns": sorted({code for code,_ in after}-{code for code,_ in before}),
+    }
+
+
+def write_site_data(counties, towns, period, codes, history=None, diagnostics=None):
     """寫回 backend/data/data.json，網站重新整理就會依新的均價上色"""
     c_map = {c["county_code"]: c for c in counties if c["county_code"]}
     t_map = {t["town_code"]: t for t in towns if t["town_code"]}
@@ -834,7 +849,21 @@ def write_site_data(counties, towns, period, codes, history=None):
         "towns": {t: {**entry(t_map.get(t), town_key(t_map.get(t))), "updated": updated}
                   for t in sorted(v["town_code"] for v in codes.values())},
     }
-    BACKEND_DATA.write_text(json.dumps(site, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    if diagnostics is not None:
+        for (county, town), ids in codes.items():
+            counts = diagnostics.get((county,town)) or diagnostics.get((county,county))
+            if counts and ids["town_code"] in site["towns"]:
+                site["towns"][ids["town_code"]]["quarter_counts"] = counts
+    previous = json.loads(BACKEND_DATA.read_text(encoding="utf8")) if BACKEND_DATA.exists() else {}
+    changes = coverage_changes(previous,site)
+    if previous.get("towns") == site["towns"] and previous.get("updated") == updated:
+        changes = previous.get("coverage_changes",changes)
+    site["coverage_changes"] = changes
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile("w",encoding="utf-8",dir=BACKEND_DATA.parent,delete=False) as temp:
+        json.dump(site,temp,ensure_ascii=False,indent=1)
+        temp.write("\n")
+    Path(temp.name).replace(BACKEND_DATA)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -884,9 +913,9 @@ def collect_zips(latest: int, seasons: Optional[List[str]], offline: bool) -> Li
 
 
 def run(latest: int = DEFAULT_SEASONS, seasons: Optional[List[str]] = None,
-        offline: bool = False, update_site: bool = True):
+        offline: bool = False, update_site: bool = True, *, archives=None):
     t0 = time.time()
-    zips = collect_zips(latest, seasons, offline)
+    zips = collect_zips(latest, seasons, offline) if archives is None else archives
     if not zips:
         print("沒有任何資料檔可以處理。可以到 https://plvr.land.moi.gov.tw/DownloadOpenData "
               "手動下載「非本期」CSV 格式的 zip，放進 price_data/raw/ 再用 --offline 執行。")
@@ -898,12 +927,17 @@ def run(latest: int = DEFAULT_SEASONS, seasons: Optional[List[str]] = None,
         (OUTPUT_DIR / name).unlink(missing_ok=True)
     codes = load_town_codes()
 
+    diagnostics = defaultdict(lambda: defaultdict(lambda: [0,0]))
     stats_rows, n_in, n_kept, n_dup, missing = [], 0, 0, 0, set()
     presale = PresaleProjects()
     for letter, county in COUNTY_BY_LETTER.items():
         records = [r for z in zips for r in iter_zip(z, letters={letter})]
         if not records:
             continue
+        for r in records:
+            if r["category"] == "買賣":
+                q = _quarter(date.fromisoformat(r["trade_date"]))
+                diagnostics[(county,r["town"])][q][0] += 1
         presale.add(records)
         kept, removed = dedupe(records)
         for r in kept:
@@ -913,7 +947,12 @@ def run(latest: int = DEFAULT_SEASONS, seasons: Optional[List[str]] = None,
                 missing.add(r["county"] + r["town"])
         write_csv(OUTPUT_DIR / "transactions.csv", kept, RECORD_FIELDS, append=True)
         write_csv(OUTPUT_DIR / "duplicates.csv", removed, RECORD_FIELDS + ["dup_of", "dup_reason"], append=True)
-        stats_rows.extend(x for x in map(slim, kept) if x)
+        for item in map(slim, kept):
+            if item:
+                stats_rows.append(item)
+                category, city, district, day, _ = item
+                if category == "買賣":
+                    diagnostics[(city,district)][_quarter(day)][1] += 1
         n_in, n_kept, n_dup = n_in + len(records), n_kept + len(kept), n_dup + len(removed)
         print(f"  {county}：{len(records):>8,} 筆 → 保留 {len(kept):>8,}，重複 {len(removed):>6,}")
         del records, kept, removed
@@ -946,11 +985,14 @@ def run(latest: int = DEFAULT_SEASONS, seasons: Optional[List[str]] = None,
     print(f"  預售屋建案 {len(p_rows):,} 個 → presale_projects.csv")
 
     if period and update_site:
-        write_site_data(counties, towns, period, codes, history)
+        write_site_data(counties, towns, period, codes, history, diagnostics)
         write_presale(p_rows, codes)
+        from backend.ledger import record
+        record()
         priced = sum(1 for t in towns if t["price"] is not None)
         print(f"④ 更新網站資料：期間 {period}，{priced} 個區有均價 → backend/data/data.json")
     print(f"完成，用時 {time.time() - t0:.0f} 秒。")
+    return period
 
 
 def main(argv=None):

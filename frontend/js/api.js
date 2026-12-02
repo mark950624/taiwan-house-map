@@ -15,7 +15,7 @@ window.API = (() => {
     const timer = setTimeout(() => ctrl.abort(), timeout);
     const slowTimer = onSlow ? setTimeout(onSlow, slowAfter) : null;
     try {
-      const res = await fetch(API_BASE + path, { headers: { Accept: "application/json" }, signal: ctrl.signal });
+      const res = await fetch(API_BASE + path, { cache: "no-store", headers: { Accept: "application/json" }, signal: ctrl.signal });
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`HTTP ${res.status} ${path}`);
       return await res.json();
@@ -26,6 +26,7 @@ window.API = (() => {
   }
 
   return {
+    version: () => getJSON("/api/data-version"),
     overview: () => getJSON("/api/overview"),
     townDetail: (townCode, { onSlow } = {}) => getJSON(`/api/towns/${encodeURIComponent(townCode)}`, { onSlow }),
     projects: () => getJSON("/api/projects"),

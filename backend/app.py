@@ -52,6 +52,11 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/api/data-version")
+def data_version():
+    return {"version": repo.data_version()}
+
+
 @app.get("/api/overview", response_model=Overview)
 def overview():
     """各縣市、各區的每坪均價（地圖上色用）"""

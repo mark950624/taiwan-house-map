@@ -11,6 +11,12 @@ class PriceSummary(BaseModel):
 
 
 class Overview(BaseModel):
+    version: str = ""
+    price_imported_at: Optional[str] = None
+    coverage_changes: Optional[dict] = None
+    quarterly: Dict[str, List[Tuple[str, float, int]]] = Field(default_factory=dict)
+    ridge: dict = Field(default_factory=dict)
+    tracking: dict = Field(default_factory=dict)
     """GET /api/overview：地圖上色用，key 是內政部代碼"""
     counties: Dict[str, PriceSummary] = Field(default_factory=dict, description="key = COUNTYCODE，例如 64000")
     towns: Dict[str, PriceSummary] = Field(default_factory=dict, description="key = TOWNCODE，例如 64000060")
@@ -50,7 +56,28 @@ class Project(BaseModel):
     milestones: List[Milestone] = Field(default_factory=list)
 
 
+class HistoricalCheck(BaseModel):
+    quarter: str
+    estimate: float
+    actual: float
+
+
 class Forecast(BaseModel):
+    selection_count: int = 0
+    selection_mae: Optional[float] = None
+    selection_baseline: Optional[float] = None
+    radius: Optional[float] = None
+    covered: int = 0
+    trials: int = 0
+    latest_check: Optional[HistoricalCheck] = None
+    trend_estimate: Optional[float] = None
+    event_basis: List[str] = Field(default_factory=list)
+    cutoff: Optional[str] = None
+    target: Optional[str] = None
+    tested: int = 0
+    adjusted: int = 0
+    mae: List[float] = Field(default_factory=list)
+    comparisons: List[str] = Field(default_factory=list)
     label: Optional[str] = Field(None, description="標題列的摘要，例如「看漲 +3%」")
     text: Optional[str] = Field(None, description="說明文字")
     history: List[float] = Field(default_factory=list, description="歷史每坪均價（依時間排序）")
@@ -74,7 +101,16 @@ class PresaleProject(BaseModel):
 QuarterPoint = Tuple[str, float, int]
 
 
+class PeerSeries(BaseModel):
+    name: str
+    history: List[QuarterPoint]
+
+
 class TownDetail(PriceSummary):
+    quarter_counts: Optional[Dict[str, Tuple[int,int]]] = None
+    ridge: Optional[dict] = None
+    tracking: List[dict] = Field(default_factory=list)
+    peers: Dict[str, PeerSeries] = Field(default_factory=dict)
     """GET /api/towns/{town_code}：右側四個框用"""
     code: str
     updated: Optional[str] = None
