@@ -56,7 +56,12 @@ jobs:
       - name: 啟動本次作業的 Ollama
         run: |
           docker run -d --name housing-news -p 127.0.0.1:11434:11434 ollama/ollama
-          curl --fail --retry 12 --retry-connrefused --retry-delay 2 http://127.0.0.1:11434/api/tags
+          # 剛啟動時連線可能被中斷（curl exit 56），每 2 秒重試，最多等 2 分鐘
+          for i in $(seq 60); do
+            curl --silent --fail --max-time 5 http://127.0.0.1:11434/api/tags > /dev/null && break
+            sleep 2
+          done
+          curl --fail --max-time 5 http://127.0.0.1:11434/api/tags
           docker exec housing-news ollama pull qwen2.5:3b
       - run: python run.py events --model qwen2.5:3b --days 10 --limit 20
       - uses: actions/upload-artifact@v4
