@@ -30,12 +30,14 @@
 
 | 欄位 | 型別 | 說明 |
 | --- | --- | --- |
-| `counties[COUNTYCODE].price` | number | 每坪均價（萬元） |
+| `counties[COUNTYCODE].price` | number | 近十二個月每坪中位數（萬元） |
+| `counties[COUNTYCODE].mean` | number | 同期每筆每坪單價的算術平均數（萬元） |
 | `counties[COUNTYCODE].change` | number | 近一年漲跌幅（%） |
-| `counties[COUNTYCODE].count` | number | 計算均價用的成交筆數 |
-| `towns[TOWNCODE].price` | number | 每坪均價（萬元） |
+| `counties[COUNTYCODE].count` | number | 計算兩項單價統計用的成交筆數 |
+| `towns[TOWNCODE].price` | number | 近十二個月每坪中位數（萬元） |
+| `towns[TOWNCODE].mean` | number | 同期每筆每坪單價的算術平均數（萬元） |
 | `towns[TOWNCODE].change` | number | 近一年漲跌幅（%） |
-| `towns[TOWNCODE].count` | number | 計算均價用的成交筆數 |
+| `towns[TOWNCODE].count` | number | 計算兩項單價統計用的成交筆數 |
 | `updated` | string | 資料時間 |
 
 有任何一筆 `price`，地圖就會改成依房價上色並顯示色階圖例。
@@ -79,7 +81,7 @@
 
 | 框 | 用到的欄位 |
 | --- | --- |
-| 當前價格 | `price`、`change`、`updated`；走勢圖用 `history`（本區每季中位數：季、萬元/坪、筆數）、`county_history`（虛線），並把 `policies`、`projects` 裡有日期的項目畫成節點 |
+| 當前價格 | `price`、`mean`、`change`、`updated`；走勢圖用 `history`（本區每季中位數：季、萬元/坪、筆數）、`county_history`（虛線），並把 `policies`、`projects` 裡有日期的項目畫成節點 |
 | 適用政策 | `policies[]`：中央（`scope` = 全國）＋本縣市；來自 `backend/data/events.csv` |
 | 相關建案 | `projects[]`：公共建設，本區優先，再來是全縣市性的建設；`milestones` 畫成時間軸。`presale[]`：實價登錄預售屋整理出的新建案（`pipeline/price.py` 產生 `backend/data/presale.json`），新的在前 |
 | 走勢預測 | `forecast.label`（標題列摘要）、`forecast.text`、`forecast.history`（實線）、`forecast.predict`（虛線，接在 history 後面） |

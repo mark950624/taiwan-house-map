@@ -57,7 +57,7 @@ def get_overview() -> dict:
         "tracking": history(),
         "counties": data.get("counties", {}),
         "towns": {
-            code: {"price": t.get("price"), "change": t.get("change"), "count": t.get("count")}
+            code: {key: t.get(key) for key in ("price", "mean", "change", "count")}
             for code, t in data.get("towns", {}).items()
         },
         "updated": data.get("updated"),

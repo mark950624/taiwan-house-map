@@ -5,9 +5,10 @@ from pydantic import BaseModel, Field
 
 
 class PriceSummary(BaseModel):
-    price: Optional[float] = Field(None, description="每坪均價（萬元）")
+    price: Optional[float] = Field(None, description="近十二個月每坪成交中位數（萬元）")
+    mean: Optional[float] = Field(None, description="同批成交的每坪單價算術平均數（萬元）")
     change: Optional[float] = Field(None, description="近一年漲跌幅（%）")
-    count: Optional[int] = Field(None, description="計算均價用的成交筆數")
+    count: Optional[int] = Field(None, description="計算中位數與平均數用的成交筆數")
 
 
 class Overview(BaseModel):

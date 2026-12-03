@@ -838,7 +838,7 @@
     tooltip.innerHTML = `
       <div class="t-name">${name}</div>
       <div class="t-eng">${eng}</div>
-      <div class="t-row"><span>${mapQuarter ? esc(mapQuarter)+" 每坪中位數" : "每坪均價"}</span><b>${fmtPrice(p)}${p && p.price != null ? " 萬" : ""}</b></div>
+      <div class="t-row"><span>${mapQuarter ? esc(mapQuarter)+" 每坪中位數" : "近一年每坪中位數"}</span><b>${fmtPrice(p)}${p && p.price != null ? " 萬" : ""}</b></div>
       ${tip ? `<div class="t-tip">${tip}</div>` : ""}`;
     tooltip.classList.add("show");
     moveTooltip(e);
@@ -1063,17 +1063,21 @@
     const hasP = info.price != null;
     const ch = info.change;
     const cmp = hasP && cInfo.price ? ((info.price / cInfo.price - 1) * 100) : null;
-    $("accPriceSummary").textContent = hasP ? `${info.price.toFixed(1)} 萬/坪` : loading ? "讀取中…" : "尚無資料";
+    $("accPriceSummary").textContent = hasP ? `中位數 ${info.price.toFixed(1)} 萬/坪` : loading ? "讀取中…" : "尚無資料";
     $("accPrice").innerHTML = hasP ? `
+      <h4 class="acc-sub">近一年成交單價<small>萬元／坪</small></h4>
       <div class="kv-grid">
-        <div class="kv"><span>每坪均價</span><b>${info.price.toFixed(1)}<small> 萬</small></b></div>
-        <div class="kv"><span>近一年漲跌</span><b class="${ch > 0 ? "up" : ch < 0 ? "down" : ""}">${ch != null ? (ch > 0 ? "+" : "") + ch.toFixed(1) + "%" : "—"}</b></div>
-        <div class="kv"><span>${esc(c.COUNTYNAME)}均價</span><b>${cInfo.price != null ? cInfo.price.toFixed(1) + "<small> 萬</small>" : "—"}</b></div>
-        <div class="kv"><span>相對全市</span><b class="${cmp > 0 ? "up" : cmp < 0 ? "down" : ""}">${cmp != null ? (cmp > 0 ? "+" : "") + cmp.toFixed(1) + "%" : "—"}</b></div>
+        <div class="kv"><span>本區每坪中位數</span><b>${info.price.toFixed(1)}<small> 萬</small></b></div>
+        <div class="kv"><span>本區每坪平均數</span><b>${info.mean != null ? info.mean.toFixed(1) + "<small> 萬</small>" : "—"}</b></div>
+        <div class="kv"><span>${esc(c.COUNTYNAME)}中位數</span><b>${cInfo.price != null ? cInfo.price.toFixed(1) + "<small> 萬</small>" : "—"}</b></div>
+        <div class="kv"><span>${esc(c.COUNTYNAME)}平均數</span><b>${cInfo.mean != null ? cInfo.mean.toFixed(1) + "<small> 萬</small>" : "—"}</b></div>
+        <div class="kv"><span>中位數年漲跌</span><b class="${ch > 0 ? "up" : ch < 0 ? "down" : ""}">${ch != null ? (ch > 0 ? "+" : "") + ch.toFixed(1) + "%" : "—"}</b></div>
+        <div class="kv"><span>中位數相對全縣市</span><b class="${cmp > 0 ? "up" : cmp < 0 ? "down" : ""}">${cmp != null ? (cmp > 0 ? "+" : "") + cmp.toFixed(1) + "%" : "—"}</b></div>
       </div>
-      ${(info.history || []).length >= 2 ? `<div class="trend-head"><span>每季走勢</span><button type="button" class="trend-expand" id="trendExpand" title="放大走勢圖"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>放大</button></div><div class="trend" id="trendBox"></div>` : ""}
-      ${info.count ? `<p class="acc-note">近 12 個月 ${info.count} 筆成交（中位數）</p>` : ""}
-      ${info.updated ? `<p class="acc-note">資料：${esc(info.updated)}</p>` : ""}`
+      ${info.count ? `<p class="acc-note">本區 ${info.count} 筆成交。中位數取排序中間值；平均數取每筆單價加總除以筆數。</p>` : ""}
+      ${info.updated ? `<p class="acc-note">資料：${esc(info.updated)}</p>` : ""}
+      ${(info.history || []).length >= 2 ? `<div class="trend-head"><span>每季走勢（中位數）</span><button type="button" class="trend-expand" id="trendExpand" title="放大走勢圖"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>放大</button></div><div class="trend" id="trendBox"></div>` : ""}
+      `
       : loading ? LOADING : failed ? FAILED
       : emptyState(`${esc(t.TOWNNAME)}的房價資料尚未串接。<br>後端 <code>/api/towns/${t.TOWNCODE}</code> 回傳 <code>price</code> 後會顯示在這裡。`);
 
@@ -1719,7 +1723,7 @@
     tickDigits = b - a >= 10 ? 0 : 1;   // 範圍小時多顯示一位小數，刻度才分得開
     const stops = d3.range(0, 1.01, 0.1).map(t => scale(a + (b - a) * t)).join(",");
     lg.hidden = false;
-    lg.innerHTML = `${mapQuarter ? mapQuarter + " 每坪中位數" : "每坪均價"}（萬元）<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
+    lg.innerHTML = `${mapQuarter ? mapQuarter + " 每坪中位數" : "近一年每坪中位數"}（萬元）<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
       <div class="ticks"><span>${fmtTick(a)}</span><span>${fmtTick((a + b) / 2)}</span><span>${fmtTick(b)}</span></div>`;
   }
 

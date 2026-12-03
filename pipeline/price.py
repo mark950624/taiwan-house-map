@@ -827,8 +827,8 @@ def write_site_data(counties, towns, period, codes, history=None, diagnostics=No
     history = history or {}
 
     def entry(s, key=None):
-        e = ({"price": None, "change": None, "count": s["count"] if s else 0} if not s or s["price"] is None
-             else {"price": s["price"], "change": s["change"], "count": s["count"]})
+        e = ({"price": None, "mean": None, "change": None, "count": s["count"] if s else 0} if not s or s["price"] is None
+             else {field: s[field] for field in ("price", "mean", "change", "count")})
         if key and history.get(key):
             e["history"] = history[key]
         return e
@@ -841,9 +841,9 @@ def write_site_data(counties, towns, period, codes, history=None, diagnostics=No
 
     c_key = {c["county_code"]: (c["county"],) for c in counties if c["county_code"]}
 
-    updated = f"實價登錄 {period}（成屋買賣中位數）"
+    updated = f"實價登錄 {period}（成屋買賣）"
     site = {
-        "_說明": "由 price.py 自動產生：實價登錄成屋買賣、住宅類、排除特殊交易，各區每坪單價中位數（萬元/坪）。",
+        "_說明": "實價登錄住宅成屋買賣，排除特殊交易。price 為每坪單價中位數，mean 為同批成交每坪單價的算術平均數（萬元/坪）。",
         "updated": updated,
         "counties": {c: entry(c_map.get(c), c_key.get(c)) for c in sorted({v["county_code"] for v in codes.values()})},
         "towns": {t: {**entry(t_map.get(t), town_key(t_map.get(t))), "updated": updated}
